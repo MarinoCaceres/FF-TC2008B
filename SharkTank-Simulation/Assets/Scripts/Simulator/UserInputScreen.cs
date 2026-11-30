@@ -96,6 +96,8 @@ namespace SharkTank.UI
         private bool hasPreviousCameraPose;
         private bool warnedAboutMissingJudgePoses;
         private bool canInteract = true;
+        private Graphic enterButtonGraphic;
+        private float enterButtonOriginalAlpha = 1f;
 
         /// <summary>
         /// Occurs when the user submits a non-empty response.
@@ -121,6 +123,15 @@ namespace SharkTank.UI
 
             EnsureQuestionTextLabel();
             EnsureHelpUI();
+            if (enterButton != null)
+            {
+                enterButtonGraphic = enterButton.targetGraphic;
+                if (enterButtonGraphic != null)
+                {
+                    enterButtonOriginalAlpha = enterButtonGraphic.color.a;
+                }
+            }
+
             if (questionTextLabel != null)
             {
                 questionTextLabel.text = string.Empty;
@@ -463,11 +474,6 @@ namespace SharkTank.UI
 
             helpButton.gameObject.SetActive(true);
             helpButton.interactable = canInteract && hasHelpContent;
-            Graphic targetGraphic = helpButton.targetGraphic;
-            if (targetGraphic != null)
-            {
-                targetGraphic.color = hasHelpContent ? UITheme.Accent : UITheme.Disabled;
-            }
         }
 
         /// <summary>
@@ -1101,10 +1107,11 @@ namespace SharkTank.UI
             bool isEnabled = canInteract && hasText;
             enterButton.interactable = isEnabled;
 
-            Graphic targetGraphic = enterButton.targetGraphic;
-            if (targetGraphic != null)
+            if (enterButtonGraphic != null)
             {
-                targetGraphic.color = isEnabled ? UITheme.Accent : UITheme.Disabled;
+                Color buttonColor = enterButtonGraphic.color;
+                buttonColor.a = enterButtonOriginalAlpha * (isEnabled ? 1f : UITheme.Disabled.a);
+                enterButtonGraphic.color = buttonColor;
             }
         }
 

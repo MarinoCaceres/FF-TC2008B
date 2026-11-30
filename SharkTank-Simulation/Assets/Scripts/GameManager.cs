@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 public class GameManager : MonoBehaviour
@@ -10,25 +11,21 @@ public class GameManager : MonoBehaviour
     public const int MaxValue = 5;      // el valor más alto del slider
     public static readonly PartType[] Parts = { PartType.Face, PartType.Hair, PartType.Clothes };
 
-    // ---------------- DATOS DUMMY (cámbialos cuando tengas los reales) ----------------
-
-    // Rol que se muestra en la tarjeta de cada juez (solo si Overwrite Role Text está activo)
-    private static readonly string[] JudgeRoles = { "Rol 1", "Rol 2", "Rol 3" };
-
-    // Valor inicial de cada juez: [juez, modificador] -> 1 a 5
-    private static readonly int[,] DefaultValues =
+    [Serializable]
+    private sealed class JudgeSettings
     {
-        { 1, 3 },  // juez 0: M1, M2
-        { 5, 2 },  // juez 1
-        { 4, 5 }   // juez 2
+        public string name;
+        public int[] modifiers = new int[ModifierCount];
+    }
+
+    private readonly JudgeSettings[] judges =
+    {
+        new JudgeSettings { name = "Master Shark", modifiers = new[] { 1, 3 } },
+        new JudgeSettings { name = "Don Capital", modifiers = new[] { 5, 2 } },
+        new JudgeSettings { name = "Dr. Sabor", modifiers = new[] { 4, 5 } }
     };
 
-    // ------------------------------------------------------------------------------
-
     private readonly int[] playerSelection = new int[3];
-
-    // Una variable entera por slider: 3 jueces x 2 modificadores = 6 valores
-    private readonly int[] judgeValues = new int[JudgeCount * ModifierCount];
 
     // Se crea solo antes de cargar cualquier escena: no hace falta ponerlo en el Hierarchy
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -66,15 +63,17 @@ public class GameManager : MonoBehaviour
     }
 
     // ---- Jueces ---- (judge: 0, 1 o 2 | modifier: 0 = M1, 1 = M2)
-    public string GetJudgeRole(int judge) => JudgeRoles[judge];
+    public string GetJudgeName(int judge) => judges[judge].name;
+
+    public void SetJudgeName(int judge, string name) => judges[judge].name = name;
 
     // Valor de 1 a 5. Ej: GetJudgeValue(0, 0) -> M1 del primer juez
-    public int GetJudgeValue(int judge, int modifier) => judgeValues[ModifierSlot(judge, modifier)];
+    public int GetJudgeValue(int judge, int modifier) => judges[judge].modifiers[modifier];
 
     // Guarda el valor, limitado entre MinValue y MaxValue
     public void SetJudgeValue(int judge, int modifier, int value)
     {
-        judgeValues[ModifierSlot(judge, modifier)] = Mathf.Clamp(value, MinValue, MaxValue);
+        judges[judge].modifiers[modifier] = Mathf.Clamp(value, MinValue, MaxValue);
     }
 
     // ---- Guardado ----
@@ -107,12 +106,10 @@ public class GameManager : MonoBehaviour
         {
             for (int m = 0; m < ModifierCount; m++)
             {
-                SetJudgeValue(j, m, PlayerPrefs.GetInt(JudgeKey(j, m), DefaultValues[j, m]));
+                SetJudgeValue(j, m, PlayerPrefs.GetInt(JudgeKey(j, m), judges[j].modifiers[m]));
             }
         }
     }
-
-    private static int ModifierSlot(int judge, int modifier) => judge * ModifierCount + modifier;
 
     private static string PlayerKey(PartType part) => "GM_Player_" + part;
 

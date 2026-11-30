@@ -423,7 +423,7 @@ namespace SharkTank.Simulator
                 yield break;
             }
 
-            if (!judgeFeedbackSequence.Play(feedback, true, false))
+            if (!judgeFeedbackSequence.Play(feedback, true, true))
             {
                 FailApiFlow("Pitch feedback could not start.");
                 yield break;
@@ -447,7 +447,7 @@ namespace SharkTank.Simulator
                 SharkTankApiClient.SharkSetup source = agentProfiles[i];
                 SharkTankApiClient.SharkSetup profile = new SharkTankApiClient.SharkSetup
                 {
-                    name = source.name,
+                    name = gm != null ? gm.GetJudgeName(i) : source.name,
                     modifier1 = source.modifier1,
                     modifier2 = source.modifier2
                 };
@@ -469,6 +469,12 @@ namespace SharkTank.Simulator
             switch (currentStage)
             {
                 case TestStage.PitchFeedback:
+                    if (pendingApiFeedback == null && judgeFeedbackSequence.AreAllJudgesDecided)
+                    {
+                        StartSummaryRequest();
+                        break;
+                    }
+
                     currentStage = TestStage.DecisionRound;
                     decisionRoundIndex = 0;
                     Debug.Log("La ronda del pitch terminó. Continuando con las respuestas de los agentes.", this);
