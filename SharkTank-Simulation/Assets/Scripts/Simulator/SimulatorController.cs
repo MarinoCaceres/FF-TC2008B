@@ -19,6 +19,7 @@ namespace SharkTank.Simulator
             Intro,
             PitchInput,
             PitchFeedback,
+            ScriptedQuestionOfferTest,
             DecisionRound,
             FinalDecision,
             OfferDecision,
@@ -83,6 +84,9 @@ namespace SharkTank.Simulator
         private int questionRoundsCompleted;
         [Tooltip("Use only Judge 1's API profile; Judges 2 and 3 use hardcoded test feedback.")]
         [SerializeField] private bool useSingleAgentTestMode;
+        private bool scriptedQuestionsOfferTestMode;
+        private SharkTankApiClient.SharkResponse scriptedAgentInitialResponse;
+        private readonly List<string> scriptedQuestionAnswers = new List<string>();
         private bool summaryTextFinished;
         private readonly List<KeyValuePair<string, string>> collectedOffers =
             new List<KeyValuePair<string, string>>();
@@ -249,9 +253,32 @@ namespace SharkTank.Simulator
             }
 
             useSingleAgentTestMode = true;
+            scriptedQuestionsOfferTestMode = false;
             Debug.Log(
                 "Single-agent test enabled: only Judge 1 uses the API; Judges 2 and 3 use hardcoded feedback. The test ends after all three judges are in or out.",
                 this);
+        }
+
+        [ContextMenu("Test: Hardcoded questions, one real offer")]
+        private void TestScriptedQuestionsAndRealOffer()
+        {
+            if (!CanChangeAgentMode())
+            {
+                Debug.LogWarning("Enable the scripted offer test before submitting a pitch or starting a new session.", this);
+                return;
+            }
+
+            bool shouldStartFlow = currentStage == TestStage.Idle || currentStage == TestStage.Complete;
+            useSingleAgentTestMode = true;
+            scriptedQuestionsOfferTestMode = true;
+            Debug.Log(
+                "Scripted offer test enabled: all judges ask hardcoded questions, then Judge 1 makes one real API offer while Judges 2 and 3 make hardcoded offers. The final API summary is requested after the offer decision.",
+                this);
+
+            if (shouldStartFlow)
+            {
+                BeginSimulatorFlow();
+            }
         }
 
         [ContextMenu("Test: Use All Three API Agents")]
@@ -264,6 +291,7 @@ namespace SharkTank.Simulator
             }
 
             useSingleAgentTestMode = false;
+            scriptedQuestionsOfferTestMode = false;
             Debug.Log("All three judges will use the API.", this);
         }
 
@@ -297,6 +325,7 @@ namespace SharkTank.Simulator
             foreach (KeyValuePair<string, string> offer in fakeOffers)
             {
                 offerDecided = false;
+                offerAccepted = false;
                 yield return offerUI.ShowOffer(offer.Key, offer.Value);
                 yield return new WaitUntil(() => offerDecided);
                 yield return offerUI.Hide();
@@ -421,12 +450,36 @@ namespace SharkTank.Simulator
             bgmManager?.PlayJudgeTrack();
             currentStage = TestStage.PitchFeedback;
             userInputScreen.SetInteractable(false);
-            responseCoroutine = StartCoroutine(HideInputAndPlayFeedback(response));
+            responseCoroutine = StartCoroutine(
+                scriptedQuestionsOfferTestMode
+                    ? HideInputAndStartScriptedOfferTest(response)
+                    : HideInputAndPlayFeedback(response));
         }
 
         private IEnumerator HideQuestionAndContinue(string response)
         {
             yield return userInputScreen.HideAndWait(false);
+
+            if (scriptedQuestionsOfferTestMode &&
+                questionReturnStage == TestStage.ScriptedQuestionOfferTest)
+            {
+                scriptedQuestionAnswers.Add(
+                    currentQuestionJudgeName + ": " + currentQuestionText + "\nRespuesta: " + response);
+                userInputScreen.ClearQuestionJudgeCamera();
+                currentStage = questionReturnStage;
+
+                if (scriptedQuestionAnswers.Count >= 3)
+                {
+                    userInputScreen.Show(
+                        "Los tiburones están decidiendo si harán una oferta.",
+                        "Espera mientras evalúan tus respuestas.");
+                    userInputScreen.SetInteractable(false);
+                }
+
+                judgeFeedbackSequence.CompleteQuestionResponse();
+                responseCoroutine = null;
+                yield break;
+            }
 
             SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput> result =
                 new SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput>();
@@ -454,6 +507,75 @@ namespace SharkTank.Simulator
             userInputScreen.ClearQuestionJudgeCamera();
             currentStage = questionReturnStage;
             judgeFeedbackSequence.CompleteQuestionResponse();
+            responseCoroutine = null;
+        }
+
+        private IEnumerator HideInputAndStartScriptedOfferTest(string pitch)
+        {
+            yield return userInputScreen.HideAndWait(false);
+
+            SharkTankApiClient.SharkSetup[] profiles = BuildProfilesFromCustomization();
+            SharkTankApiClient.OperationResult<SharkTankApiClient.SessionOutput> sessionResult =
+                new SharkTankApiClient.OperationResult<SharkTankApiClient.SessionOutput>();
+            yield return apiClient.CreateSession(new[] { profiles[0] }, sessionResult);
+            if (!sessionResult.Succeeded)
+            {
+                Debug.LogError("Could not create the single-agent offer test session: " + sessionResult.Error, this);
+                ShowPitchRetry();
+                responseCoroutine = null;
+                yield break;
+            }
+
+            apiSessionId = sessionResult.Value.session_id;
+            scriptedAgentInitialResponse = null;
+            scriptedQuestionAnswers.Clear();
+            collectedOffers.Clear();
+            acceptedJudge = null;
+            acceptedOfferText = null;
+            Array.Clear(apiJudgesDecided, 0, apiJudgesDecided.Length);
+
+            userInputScreen.Show(
+                "Registrando tu pitch con los tiburones.",
+                "Espera mientras se prepara la ronda de preguntas.");
+            userInputScreen.SetInteractable(false);
+
+            SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput> pitchResult =
+                new SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput>();
+            yield return apiClient.SendMessage(
+                apiSessionId,
+                "Pitch inicial del emprendedor:\n" + pitch +
+                "\n\nInicia la conversación haciendo preguntas si necesitas aclaraciones. No tomes todavía la decisión final.",
+                pitchResult);
+            if (!pitchResult.Succeeded)
+            {
+                FailScriptedOfferTest("Could not send the initial pitch to the offer-test agent: " + pitchResult.Error);
+                yield break;
+            }
+
+            if (pitchResult.Value == null ||
+                pitchResult.Value.responses == null ||
+                pitchResult.Value.responses.Length != 1 ||
+                pitchResult.Value.responses[0] == null ||
+                !string.Equals(
+                    pitchResult.Value.responses[0].shark,
+                    profiles[0].name,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                FailScriptedOfferTest("The initial pitch did not receive exactly one response from the configured agent.");
+                yield break;
+            }
+
+            scriptedAgentInitialResponse = pitchResult.Value.responses[0];
+            yield return userInputScreen.HideAndWait(false);
+            currentStage = TestStage.ScriptedQuestionOfferTest;
+
+            JudgeFeedbackData[] scriptedQuestions = CreateScriptedQuestionFeedback(profiles);
+            if (!judgeFeedbackSequence.Play(scriptedQuestions, true, false, true, true))
+            {
+                FailScriptedOfferTest("The scripted questions could not be presented.");
+                yield break;
+            }
+
             responseCoroutine = null;
         }
 
@@ -575,6 +697,10 @@ namespace SharkTank.Simulator
                     }
                     break;
 
+                case TestStage.ScriptedQuestionOfferTest:
+                    StartScriptedTestOfferRequest();
+                    break;
+
                 case TestStage.DecisionRound:
                     if (judgeFeedbackSequence.AreAllJudgesDecided)
                     {
@@ -611,7 +737,9 @@ namespace SharkTank.Simulator
 
         private void HandleJudgeQuestionAsked(int judgeIndex, string judgeName, string question, string hint)
         {
-            if (currentStage != TestStage.PitchFeedback && currentStage != TestStage.DecisionRound)
+            if (currentStage != TestStage.PitchFeedback &&
+                currentStage != TestStage.DecisionRound &&
+                currentStage != TestStage.ScriptedQuestionOfferTest)
             {
                 Debug.LogWarning("SimulatorController received a judge question outside a judge feedback round.", this);
                 return;
@@ -637,6 +765,170 @@ namespace SharkTank.Simulator
         private void HandleJudgeSpeakingStarted(int judgeIndex)
         {
             bgmManager?.PlayJudgeTrack();
+        }
+
+        private void StartScriptedTestOfferRequest()
+        {
+            if (string.IsNullOrEmpty(apiSessionId))
+            {
+                FailScriptedOfferTest("The scripted offer test cannot continue because its API session is missing.");
+                return;
+            }
+
+            currentStage = TestStage.FinalDecision;
+            responseCoroutine = StartCoroutine(RequestScriptedTestOffer());
+        }
+
+        private IEnumerator RequestScriptedTestOffer()
+        {
+            SharkTankApiClient.SharkSetup[] profiles = BuildProfilesFromCustomization();
+            SharkTankApiClient.SharkResponse response = scriptedAgentInitialResponse;
+            if (response == null)
+            {
+                FailScriptedOfferTest("The offer-test agent did not respond to the initial pitch.");
+                yield break;
+            }
+
+            if (string.Equals(response.type?.Trim(), "question", StringComparison.OrdinalIgnoreCase))
+            {
+                userInputScreen.Show(
+                    "Los tiburones están preparando sus propuestas.",
+                    "Espera mientras evalúan tus respuestas.");
+                userInputScreen.SetInteractable(false);
+
+                StringBuilder prompt = new StringBuilder();
+                prompt.AppendLine("Respuestas del emprendedor a las preguntas hardcodeadas:");
+                foreach (string answer in scriptedQuestionAnswers)
+                {
+                    prompt.AppendLine(answer);
+                }
+
+                prompt.AppendLine();
+                prompt.AppendLine(
+                    "El pitch ya fue presentado y las preguntas de esta prueba ya fueron respondidas. " +
+                    "Toma tu decisión final sin hacer más preguntas. Haz una oferta concreta y responde con type 'in'; " +
+                    "content debe incluir únicamente el monto, la moneda y el porcentaje ofrecidos, sin resumen ni justificación.");
+
+                SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput> result =
+                    new SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput>();
+                yield return apiClient.SendMessage(apiSessionId, prompt.ToString(), result);
+                if (!result.Succeeded)
+                {
+                    FailScriptedOfferTest("Could not request the real test offer: " + result.Error);
+                    yield break;
+                }
+
+                SharkTankApiClient.RoundOutput round = result.Value;
+                if (round == null || round.responses == null || round.responses.Length != 1)
+                {
+                    int responseCount = round == null || round.responses == null ? 0 : round.responses.Length;
+                    FailScriptedOfferTest(
+                        "The single-agent offer test expected exactly one API response but received " +
+                        responseCount + ".");
+                    yield break;
+                }
+
+                response = round.responses[0];
+            }
+
+            if (response == null)
+            {
+                FailScriptedOfferTest("The API returned a null response for the single-agent offer test.");
+                yield break;
+            }
+
+            if (!string.Equals(response.shark, profiles[0].name, StringComparison.OrdinalIgnoreCase))
+            {
+                FailScriptedOfferTest(
+                    "The offer response was for '" + response.shark +
+                    "', but the test expected '" + profiles[0].name + "'.");
+                yield break;
+            }
+
+            string responseType = response.type?.Trim().ToLowerInvariant();
+            if (responseType != "in" && responseType != "out")
+            {
+                FailScriptedOfferTest(
+                    "The API agent returned unsupported type '" + response.type +
+                    "' instead of 'in' or 'out'.");
+                yield break;
+            }
+
+            bool agentIsOut = responseType == "out";
+            if (!agentIsOut && string.IsNullOrWhiteSpace(response.content))
+            {
+                FailScriptedOfferTest("The API agent returned type 'in' with empty offer content.");
+                yield break;
+            }
+            string outSpeech = agentIsOut
+                ? (string.IsNullOrWhiteSpace(response.content)
+                    ? "Estoy fuera; no haré una oferta."
+                    : response.content)
+                : null;
+
+            yield return userInputScreen.HideAndWait(false);
+            collectedOffers.Clear();
+            JudgeFeedbackData[] feedback =
+            {
+                agentIsOut
+                    ? new JudgeFeedbackData(
+                        profiles[0].name,
+                        Mathf.Clamp(response.attitude, -3, 3),
+                        null,
+                        null,
+                        isOut: true,
+                        outText: outSpeech,
+                        hint: response.hint,
+                        isApiResponse: true,
+                        speechSegments: SplitApiSpeech(outSpeech))
+                    : new JudgeFeedbackData(
+                        profiles[0].name,
+                        Mathf.Clamp(response.attitude, -3, 3),
+                        null,
+                        null,
+                        offerText: response.content,
+                        hint: response.hint,
+                        isApiResponse: true,
+                        speechSegments: SplitApiSpeech(response.content)),
+                new JudgeFeedbackData(
+                    profiles[1].name,
+                    1,
+                    "La propuesta tiene potencial y el plan de crecimiento es claro.",
+                    string.Empty,
+                    offerText: "Te ofrezco invertir $150,000 por el 10% de tu empresa."),
+                new JudgeFeedbackData(
+                    profiles[2].name,
+                    1,
+                    "El producto puede crecer con una buena estrategia comercial.",
+                    string.Empty,
+                    offerText: "Te ofrezco invertir $200,000 por el 12% de tu empresa.")
+            };
+
+            apiJudgesDecided[0] = true;
+            foreach (JudgeFeedbackData judgeFeedback in feedback)
+            {
+                if (string.IsNullOrWhiteSpace(judgeFeedback.offerText))
+                {
+                    continue;
+                }
+
+                collectedOffers.Add(
+                    new KeyValuePair<string, string>(
+                        judgeFeedback.judgeName,
+                        ExtractOfferTerms(judgeFeedback.offerText)));
+            }
+
+            if (!judgeFeedbackSequence.Play(
+                    feedback,
+                    false,
+                    true,
+                    skipReturnToUserAfterOverview: true))
+            {
+                FailScriptedOfferTest("The real and hardcoded test offers could not be presented.");
+                yield break;
+            }
+
+            responseCoroutine = null;
         }
 
         private bool TryBuildFeedback(
@@ -734,7 +1026,8 @@ namespace SharkTank.Simulator
                 }
                 if (isOffer)
                 {
-                    collectedOffers.Add(new KeyValuePair<string, string>(sharkName, response.content));
+                    collectedOffers.Add(
+                        new KeyValuePair<string, string>(sharkName, ExtractOfferTerms(response.content)));
                 }
                 if (isFinalDecision && isQuestion)
                 {
@@ -795,6 +1088,78 @@ namespace SharkTank.Simulator
 
             AddSpeechSegment(segments, segment);
             return segments.ToArray();
+        }
+
+        private static string ExtractOfferTerms(string content)
+        {
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                return string.Empty;
+            }
+
+            string[] segments = SplitApiSpeech(content);
+            List<string> offerSegments = new List<string>();
+            bool foundOffer = false;
+            foreach (string segment in segments)
+            {
+                int offerStart = FindOfferPhraseIndex(segment);
+                if (offerStart >= 0)
+                {
+                    offerSegments.Add(segment.Substring(offerStart).Trim());
+                    foundOffer = true;
+                }
+                else if (foundOffer && HasOfferDetails(segment))
+                {
+                    offerSegments.Add(segment);
+                }
+                else if (foundOffer)
+                {
+                    break;
+                }
+            }
+
+            return offerSegments.Count == 0
+                ? content.Trim()
+                : string.Join(" ", offerSegments.ToArray());
+        }
+
+        private static int FindOfferPhraseIndex(string text)
+        {
+            string[] offerPhrases =
+            {
+                "te ofrezco",
+                "ofrezco",
+                "te propongo",
+                "propongo",
+                "oferta",
+                "a cambio",
+                "invertir",
+                "inversión",
+                "inversion",
+                "invest",
+                "offer"
+            };
+
+            int earliestIndex = -1;
+            foreach (string phrase in offerPhrases)
+            {
+                int phraseIndex = text.IndexOf(phrase, StringComparison.OrdinalIgnoreCase);
+                if (phraseIndex >= 0 && (earliestIndex < 0 || phraseIndex < earliestIndex))
+                {
+                    earliestIndex = phraseIndex;
+                }
+            }
+
+            return earliestIndex;
+        }
+
+        private static bool HasOfferDetails(string text)
+        {
+            return text.IndexOf('%') >= 0 ||
+                   text.IndexOf("por ciento", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   text.IndexOf("participación", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   text.IndexOf("participacion", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   text.IndexOf("equity", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static bool IsSentencePeriod(string content, int index)
@@ -900,7 +1265,11 @@ namespace SharkTank.Simulator
                 JudgeFeedbackData[] feedback = CreateTestFeedback(false, decisionRoundIndex);
                 feedback[0].skipFeedback = true;
                 Debug.Log("Judge 1 is already decided; finishing the single-agent test with the two hardcoded judges.", this);
-                if (!judgeFeedbackSequence.Play(feedback, false, true))
+                if (!judgeFeedbackSequence.Play(
+                        feedback,
+                        false,
+                        true,
+                        skipReturnToUserAfterOverview: true))
                 {
                     FailApiFlow("The hardcoded final decisions could not be presented.");
                 }
@@ -914,7 +1283,10 @@ namespace SharkTank.Simulator
         private IEnumerator RequestFinalDecisions()
         {
             const string finalDecisionPrompt =
-                "Toma tu decisión final sobre la propuesta. Si haces una oferta, responde con type 'in' e incluye los términos concretos; si no harás una oferta, responde con type 'out' y explica por qué.";
+                "Las rondas de preguntas ya terminaron. No hagas más preguntas. Toma tu decisión final: " +
+                "si haces una oferta, responde con type 'in' e incluye únicamente los términos concretos " +
+                "(monto, moneda y porcentaje de la empresa) en content, sin resumen ni justificación; " +
+                "si no harás una oferta, responde con type 'out' y explica por qué.";
             SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput> result =
                 new SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput>();
             yield return apiClient.SendMessage(apiSessionId, finalDecisionPrompt, result);
@@ -930,7 +1302,11 @@ namespace SharkTank.Simulator
                 yield break;
             }
 
-            if (!judgeFeedbackSequence.Play(feedback, false, true))
+            if (!judgeFeedbackSequence.Play(
+                    feedback,
+                    false,
+                    true,
+                    skipReturnToUserAfterOverview: true))
             {
                 FailApiFlow("Final judge decisions could not be presented.");
                 yield break;
@@ -960,9 +1336,16 @@ namespace SharkTank.Simulator
                 return;
             }
 
-            if (offerUI == null || collectedOffers.Count == 0)
+            if (collectedOffers.Count == 0)
             {
+                Debug.Log("No judges made an offer. Skipping the offer decision screen.", this);
                 StartSummaryRequest();
+                return;
+            }
+
+            if (offerUI == null)
+            {
+                FailApiFlow("Cannot present the collected offers because Offer UI is not assigned.");
                 return;
             }
 
@@ -972,9 +1355,12 @@ namespace SharkTank.Simulator
 
         private IEnumerator RunOfferDecisions()
         {
+            userInputScreen.CutCameraToPose(topDownCameraPose);
+
             foreach (KeyValuePair<string, string> offer in collectedOffers)
             {
                 offerDecided = false;
+                offerAccepted = false;
                 yield return offerUI.ShowOffer(offer.Key, offer.Value);
                 yield return new WaitUntil(() => offerDecided);
                 yield return offerUI.Hide();
@@ -1035,27 +1421,7 @@ namespace SharkTank.Simulator
 
         private IEnumerator RequestSummaryAndShow()
         {
-            SharkTankApiClient.OperationResult<SharkTankApiClient.SummaryOutput> result =
-                new SharkTankApiClient.OperationResult<SharkTankApiClient.SummaryOutput>();
-            yield return apiClient.GetSummary(apiSessionId, result);
-            string summaryText;
-            if (!result.Succeeded)
-            {
-                summaryText = "No se pudo obtener la evaluación final del coach. " + result.Error;
-                Debug.LogError(summaryText, this);
-            }
-            else
-            {
-                if (!IsValidSummary(result.Value))
-                {
-                    summaryText = "La evaluación final del coach llegó incompleta y no se puede presentar.";
-                    Debug.LogError(summaryText, this);
-                }
-                else
-                {
-                    summaryText = FormatSummary(result.Value);
-                }
-            }
+            yield return userInputScreen.MoveCameraToPose(playerCameraPose);
 
             if (sessionSummaryUI == null)
             {
@@ -1066,10 +1432,47 @@ namespace SharkTank.Simulator
                 yield return sessionSummaryUI.Show();
                 summaryTextFinished = false;
                 summaryContinuePressed = false;
-                sessionSummaryUI.ShowText("Evaluación final", summaryText);
+                sessionSummaryUI.ShowText(
+                    "Evaluación final",
+                    "Los tiburones están procesando la evaluación de tu pitch y tus respuestas. Espera un momento.",
+                    showArrowWhenFinished: false);
+            }
+
+            SharkTankApiClient.OperationResult<SharkTankApiClient.SummaryOutput> result =
+                new SharkTankApiClient.OperationResult<SharkTankApiClient.SummaryOutput>();
+            yield return apiClient.GetSummary(apiSessionId, result);
+            string summaryText = null;
+            if (!result.Succeeded)
+            {
+                summaryText = "No se pudo obtener la evaluación final del coach. " + result.Error;
+                Debug.LogError(summaryText, this);
+            }
+            else if (!IsValidSummary(result.Value))
+            {
+                summaryText = "La evaluación final del coach llegó incompleta y no se puede presentar.";
+                Debug.LogError(summaryText, this);
+            }
+            else
+            {
+                summaryText = BuildSummaryCategoryStats(result.Value);
+            }
+
+            if (sessionSummaryUI != null)
+            {
+                summaryTextFinished = false;
+                sessionSummaryUI.ShowText(
+                    "Resumen de desempeño",
+                    summaryText,
+                    showArrowWhenFinished: false);
                 yield return new WaitUntil(() => summaryTextFinished);
-                sessionSummaryUI.ShowContinue();
-                yield return new WaitUntil(() => summaryContinuePressed);
+
+                if (!result.Succeeded || !IsValidSummary(result.Value))
+                {
+                    summaryContinuePressed = false;
+                    sessionSummaryUI.ShowContinue();
+                    yield return new WaitUntil(() => summaryContinuePressed);
+                }
+
                 yield return sessionSummaryUI.Hide();
             }
 
@@ -1156,6 +1559,25 @@ namespace SharkTank.Simulator
             responseCoroutine = null;
         }
 
+        private void FailScriptedOfferTest(string error)
+        {
+            Debug.LogError(error, this);
+            if (!string.IsNullOrEmpty(apiSessionId))
+            {
+                StartCoroutine(DiscardApiSession(apiSessionId));
+                apiSessionId = null;
+            }
+
+            currentStage = TestStage.PitchInput;
+            responseCoroutine = null;
+            bgmManager?.PlayPlayerTrack();
+            userInputScreen.Show(
+                "No se pudo obtener la oferta real. Inténtalo de nuevo.",
+                "Escribe tu pitch aquí...",
+                questionText: string.IsNullOrWhiteSpace(error) ? "Detalle no disponible." : "Detalle: " + error,
+                questionHint: UserInputScreen.PitchHelpHint);
+        }
+
         private static bool IsValidSummary(SharkTankApiClient.SummaryOutput summary)
         {
             return summary != null &&
@@ -1194,44 +1616,12 @@ namespace SharkTank.Simulator
             return true;
         }
 
-        private static string FormatSummary(SharkTankApiClient.SummaryOutput summary)
+        private static string BuildSummaryCategoryStats(SharkTankApiClient.SummaryOutput summary)
         {
-            StringBuilder text = new StringBuilder();
-            AppendCriterion(text, "Coherencia", summary.coherence);
-            AppendCriterion(text, "Formalidad", summary.formality);
-            AppendCriterion(text, "Manejo de los tiburones", summary.approach);
-            AppendCriterion(text, "Calidad del pitch", summary.pitch_quality);
-            text.AppendLine();
-            text.AppendLine(summary.overall);
-            AppendList(text, "Fortalezas", summary.strengths);
-            AppendList(text, "Áreas de mejora", summary.improvements);
-            return text.ToString();
-        }
-
-        private static void AppendCriterion(
-            StringBuilder text,
-            string name,
-            SharkTankApiClient.Criterion criterion)
-        {
-            if (criterion != null)
-            {
-                text.AppendLine(name + ": " + criterion.score + "/10 - " + criterion.comment);
-            }
-        }
-
-        private static void AppendList(StringBuilder text, string heading, string[] items)
-        {
-            if (items == null || items.Length == 0)
-            {
-                return;
-            }
-
-            text.AppendLine();
-            text.AppendLine(heading + ":");
-            foreach (string item in items)
-            {
-                text.AppendLine("- " + item);
-            }
+            return "Coherencia: " + summary.coherence.score + "/10\n" +
+                   "Formalidad: " + summary.formality.score + "/10\n" +
+                   "Manejo de los tiburones: " + summary.approach.score + "/10\n" +
+                   "Calidad del pitch: " + summary.pitch_quality.score + "/10";
         }
 
         private bool ValidateReferences()
@@ -1623,6 +2013,35 @@ namespace SharkTank.Simulator
                 return "HTTP " + request.responseCode + ": " + request.error +
                        (string.IsNullOrWhiteSpace(responseBody) ? string.Empty : " Response: " + responseBody);
             }
+        }
+
+        private static JudgeFeedbackData[] CreateScriptedQuestionFeedback(
+            SharkTankApiClient.SharkSetup[] profiles)
+        {
+            return new[]
+            {
+                new JudgeFeedbackData(
+                    profiles[0].name,
+                    2,
+                    "La propuesta presenta una oportunidad interesante.",
+                    "Quiero entender mejor el mercado al que te diriges.",
+                    question: "¿Quién es tu cliente principal y cómo sabes que pagará por esta solución?",
+                    hint: "Describe el perfil del cliente, la necesidad que tiene y la evidencia de su disposición a pagar."),
+                new JudgeFeedbackData(
+                    profiles[1].name,
+                    -1,
+                    "El problema que describes es claro.",
+                    "Todavía necesito entender cómo crecerá el negocio.",
+                    question: "¿Qué canal usarás para conseguir tus primeros cien clientes?",
+                    hint: "Menciona un canal concreto, su costo aproximado y cómo medirás los resultados."),
+                new JudgeFeedbackData(
+                    profiles[2].name,
+                    1,
+                    "La solución parece sencilla de probar.",
+                    "Me preocupa que la operación no pueda crecer al mismo ritmo que la demanda.",
+                    question: "¿Qué proceso vas a mejorar primero si la demanda se duplica?",
+                    hint: "Explica qué parte de la operación es el cuello de botella y cómo la prepararías para crecer.")
+            };
         }
 
         private static JudgeFeedbackData[] CreateTestFeedback(bool isPitchRound, int decisionRoundIndex = 0)
