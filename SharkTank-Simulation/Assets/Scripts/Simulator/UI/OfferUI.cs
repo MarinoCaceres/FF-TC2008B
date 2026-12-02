@@ -112,6 +112,7 @@ namespace SharkTank.UI
             yield return FadeRootTo(0f);
             rootGroup.interactable = false;
             rootGroup.blocksRaycasts = false;
+            SetButtonsInteractable(false);
         }
 
         private IEnumerator FadeRootTo(float targetAlpha)
@@ -162,7 +163,8 @@ namespace SharkTank.UI
 
         private void Decide(bool accepted)
         {
-            if (acceptButton == null || !acceptButton.interactable)
+            Button relevantButton = accepted ? acceptButton : declineButton;
+            if (relevantButton == null || !relevantButton.interactable)
             {
                 return;
             }

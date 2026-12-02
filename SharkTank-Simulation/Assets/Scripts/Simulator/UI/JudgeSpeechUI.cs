@@ -49,6 +49,7 @@ namespace SharkTank.UI
         public event Action OnContinuePressed;
 
         private Coroutine continueFadeCoroutine;
+        private bool showArrowWhenTextFinished = true;
 
         private void Awake()
         {
@@ -124,6 +125,11 @@ namespace SharkTank.UI
             rootGroup.interactable = true;
             rootGroup.blocksRaycasts = true;
 
+            if (arrowButton != null)
+            {
+                arrowButton.gameObject.SetActive(false);
+            }
+
             if (continueFadeCoroutine != null)
             {
                 StopCoroutine(continueFadeCoroutine);
@@ -166,8 +172,11 @@ namespace SharkTank.UI
         /// </summary>
         /// <param name="judgeName">The judge's display name.</param>
         /// <param name="text">The speech displayed in the panel.</param>
-        public void ShowText(string judgeName, string text)
+        /// <param name="showArrowWhenFinished">Whether to show the arrow after the text finishes.</param>
+        public void ShowText(string judgeName, string text, bool showArrowWhenFinished = true)
         {
+            showArrowWhenTextFinished = showArrowWhenFinished;
+
             if (nameLabel != null)
             {
                 nameLabel.text = string.IsNullOrWhiteSpace(judgeName) ? "Juez" : judgeName;
@@ -287,7 +296,7 @@ namespace SharkTank.UI
 
         private void HandleTextFinished()
         {
-            if (arrowButton != null)
+            if (showArrowWhenTextFinished && arrowButton != null)
             {
                 arrowButton.gameObject.SetActive(true);
             }

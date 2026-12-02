@@ -234,7 +234,13 @@ namespace SharkTank.UI
         /// <param name="isPitchRound">Whether the feedback follows the initial pitch.</param>
         /// <param name="showTopDownOverview">Whether to show the final overview when all judges have made a decision.</param>
         /// <returns>True when the feedback sequence starts successfully.</returns>
-        public bool Play(IList<JudgeFeedbackData> feedback, bool isPitchRound, bool showTopDownOverview = true)
+        public bool Play(
+            IList<JudgeFeedbackData> feedback,
+            bool isPitchRound,
+            bool showTopDownOverview = true,
+            bool skipFinalContinue = false,
+            bool skipFinalQuestionCameraReturn = false,
+            bool skipReturnToUserAfterOverview = false)
         {
             if (sequenceCoroutine != null)
             {
@@ -254,7 +260,14 @@ namespace SharkTank.UI
 
             arrowPressed = false;
             continuePressed = false;
-            sequenceCoroutine = StartCoroutine(RunSequence(feedback, isPitchRound, showTopDownOverview));
+            sequenceCoroutine = StartCoroutine(
+                RunSequence(
+                    feedback,
+                    isPitchRound,
+                    showTopDownOverview,
+                    skipFinalContinue,
+                    skipFinalQuestionCameraReturn,
+                    skipReturnToUserAfterOverview));
             return true;
         }
 
@@ -347,11 +360,18 @@ namespace SharkTank.UI
             cameraController.CutCameraToPose(judgesTopDownOverviewPoint);
         }
 
-        private IEnumerator RunSequence(IList<JudgeFeedbackData> feedback, bool isPitchRound, bool showTopDownOverview)
+        private IEnumerator RunSequence(
+            IList<JudgeFeedbackData> feedback,
+            bool isPitchRound,
+            bool showTopDownOverview,
+            bool skipFinalContinue,
+            bool skipFinalQuestionCameraReturn,
+            bool skipReturnToUserAfterOverview)
         {
             yield return speechUI.Hide();
 
             cameraController.CutCameraToPose(judgesOverviewPoint);
+
             if (judgesDecisionPause > 0f)
             {
                 yield return new WaitForSecondsRealtime(judgesDecisionPause);
@@ -375,7 +395,6 @@ namespace SharkTank.UI
                 yield return new WaitForSecondsRealtime(settledPause);
             }
 
-            bool showedJudgeSpeech = false;
             for (int judgeIndex = 0; judgeIndex < JudgeCount; judgeIndex++)
             {
                 JudgeFeedbackData judgeFeedback = feedback[judgeIndex];
@@ -506,13 +525,14 @@ namespace SharkTank.UI
                         judgeFeedback.hint);
                     yield return new WaitUntil(() => questionAnswered);
 
-                    if (judgeCameraPoint != null)
+                    if ((!skipFinalQuestionCameraReturn ||
+                         HasQuestionAfter(feedback, judgeIndex)) &&
+                        judgeCameraPoint != null)
                     {
                         yield return cameraController.MoveCameraToPose(judgeCameraPoint, judgeFeedbackRightOffset);
                     }
                 }
 
-                showedJudgeSpeech = true;
                 if (judgeFeedback.isOut && PrepareJudgeFadeState(judgeIndex))
                 {
                     OnJudgeDisappearing?.Invoke(judgeIndex);
@@ -530,14 +550,13 @@ namespace SharkTank.UI
                 }
             }
 
-            if (!showedJudgeSpeech)
+            if (!skipFinalContinue)
             {
                 yield return speechUI.Show();
+                speechUI.ShowContinue();
+                yield return new WaitUntil(() => continuePressed);
+                yield return speechUI.Hide();
             }
-
-            speechUI.ShowContinue();
-            yield return new WaitUntil(() => continuePressed);
-            yield return speechUI.Hide();
             if (showTopDownOverview && AreAllJudgesDecided)
             {
                 UpdateTopDownOverviewPosition();
@@ -547,11 +566,27 @@ namespace SharkTank.UI
                     yield return new WaitForSecondsRealtime(topDownOverviewPause);
                 }
 
-                yield return cameraController.MoveCameraToPose(userInputCameraPose);
+                if (!skipReturnToUserAfterOverview)
+                {
+                    yield return cameraController.MoveCameraToPose(userInputCameraPose);
+                }
             }
 
             sequenceCoroutine = null;
             OnFeedbackFinished?.Invoke();
+        }
+
+        private static bool HasQuestionAfter(IList<JudgeFeedbackData> feedback, int judgeIndex)
+        {
+            for (int i = judgeIndex + 1; i < feedback.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(feedback[i].question))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void CaptureTopDownOverviewPosition()
