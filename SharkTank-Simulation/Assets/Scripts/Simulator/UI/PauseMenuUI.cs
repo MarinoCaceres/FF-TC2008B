@@ -124,23 +124,6 @@ namespace SharkTank.UI
             }
         }
 
-        private void Update()
-        {
-            if (!Input.GetKeyDown(KeyCode.Escape) || transitionPending)
-            {
-                return;
-            }
-
-            if (isPaused)
-            {
-                Resume();
-            }
-            else if (pauseButtonAvailable)
-            {
-                OpenPauseMenu();
-            }
-        }
-
         private void OpenPauseMenu()
         {
             if (isPaused || !pauseButtonAvailable)

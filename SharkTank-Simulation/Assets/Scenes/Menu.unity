@@ -577,6 +577,18 @@ PrefabInstance:
       propertyPath: m_Name
       value: Canvas
       objectReference: {fileID: 0}
+    - target: {fileID: 5541490500677916421, guid: afe68bc987787c74186b51d5adbf6ed3, type: 3}
+      propertyPath: m_UiScaleMode
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 5541490500677916421, guid: afe68bc987787c74186b51d5adbf6ed3, type: 3}
+      propertyPath: m_ReferenceResolution.x
+      value: 1920
+      objectReference: {fileID: 0}
+    - target: {fileID: 5541490500677916421, guid: afe68bc987787c74186b51d5adbf6ed3, type: 3}
+      propertyPath: m_ReferenceResolution.y
+      value: 1080
+      objectReference: {fileID: 0}
     - target: {fileID: 5936750699846531888, guid: afe68bc987787c74186b51d5adbf6ed3, type: 3}
       propertyPath: m_Transition
       value: 2

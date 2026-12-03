@@ -562,7 +562,7 @@ namespace SharkTank.UI.Editor
             scrollRect.movementType = ScrollRect.MovementType.Clamped;
             scrollRect.scrollSensitivity = 24f;
 
-            inputField = inputRect.gameObject.AddComponent<TMP_InputField>();
+            inputField = inputRect.gameObject.AddComponent<EscapeIgnoringTMPInputField>();
             inputField.textViewport = viewport;
             inputField.textComponent = inputText;
             inputField.placeholder = placeholder;
@@ -570,6 +570,8 @@ namespace SharkTank.UI.Editor
             inputField.characterLimit = 800;
             inputField.targetGraphic = inputBackground;
             inputField.shouldHideMobileInput = false;
+            inputField.resetOnDeActivation = false;
+            inputField.restoreOriginalTextOnEscape = false;
 
             RectTransform buttonRect = CreateRect("EnterButton", bottomPanel, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f),
                 new Vector2(-32f, 40f), new Vector2(260f, 80f));
