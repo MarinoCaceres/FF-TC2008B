@@ -70,6 +70,7 @@ namespace SharkTank.Simulator
         private AudioSource judgeThreeTalkingSource;
         private AudioSource platformRiseSource;
         private int currentSpeakingJudge = -1;
+        private bool judgeSpeechPaused;
 
         private void Awake()
         {
@@ -239,6 +240,11 @@ namespace SharkTank.Simulator
 
         private void StartJudgeTalkingSound()
         {
+            if (judgeSpeechPaused)
+            {
+                return;
+            }
+
             AudioSource source;
             AudioClip sound;
             switch (currentSpeakingJudge)
@@ -273,6 +279,14 @@ namespace SharkTank.Simulator
             StopAudioSource(judgeThreeTalkingSource);
         }
 
+        public void SetJudgeSpeechPaused(bool isPaused)
+        {
+            judgeSpeechPaused = isPaused;
+            SetAudioSourcePaused(judgeOneTalkingSource, isPaused);
+            SetAudioSourcePaused(judgeTwoTalkingSource, isPaused);
+            SetAudioSourcePaused(judgeThreeTalkingSource, isPaused);
+        }
+
         public void StartPlatformRiseSound()
         {
             if (platformRiseSound == null || platformRiseSource == null)
@@ -297,10 +311,27 @@ namespace SharkTank.Simulator
 
         private static void StopAudioSource(AudioSource source)
         {
-            if (source != null && source.isPlaying)
+            if (source != null)
             {
                 source.Stop();
                 source.clip = null;
+            }
+        }
+
+        private static void SetAudioSourcePaused(AudioSource source, bool isPaused)
+        {
+            if (source == null)
+            {
+                return;
+            }
+
+            if (isPaused)
+            {
+                source.Pause();
+            }
+            else
+            {
+                source.UnPause();
             }
         }
 

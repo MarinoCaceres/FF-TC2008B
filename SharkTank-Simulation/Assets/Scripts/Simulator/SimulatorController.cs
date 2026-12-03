@@ -22,7 +22,7 @@ namespace SharkTank.Simulator
             PitchFeedback,
             ScriptedQuestionOfferTest,
             DecisionRound,
-            FinalDecision,
+            JudgeResponseRound,
             OfferDecision,
             AnswerInput,
             Summary,
@@ -57,10 +57,12 @@ namespace SharkTank.Simulator
         [SerializeField] private string apiBaseUrl = "https://ff.901290.xyz";
         [Min(1)]
         [SerializeField] private int apiTimeoutSeconds = 45;
-        [Tooltip("Writes API request and response details, including bodies, to the Unity Console.")]
+        [Tooltip("Writes API request metadata and raw round responses to the Unity Console.")]
         [SerializeField] private bool logApiTraffic = true;
+        [Tooltip("Maximum number of answered questions allowed per judge before requiring an offer or exit.")]
         [Min(1)]
         [SerializeField] private int maxQuestionRounds = 3;
+        [Tooltip("Fallback profiles used only when GameManager customization is unavailable.")]
         [SerializeField]
         private SharkTankApiClient.SharkSetup[] agentProfiles =
         {
@@ -84,13 +86,14 @@ namespace SharkTank.Simulator
         private string currentQuestionText;
         private string currentQuestionHint;
         private int decisionRoundIndex;
-        private int questionRoundsCompleted;
+        private int currentQuestionJudgeIndex = -1;
         [Tooltip("Use only Judge 1's API profile; Judges 2 and 3 use hardcoded test feedback.")]
         [SerializeField] private bool useSingleAgentTestMode;
         private bool scriptedQuestionsOfferTestMode;
         private SharkTankApiClient.SharkResponse scriptedAgentInitialResponse;
         private readonly List<string> scriptedQuestionAnswers = new List<string>();
-        private bool summaryTextFinished;
+        private readonly List<string> pendingQuestionAnswers = new List<string>();
+        private readonly int[] questionRoundsCompletedByJudge = new int[3];
         private readonly List<KeyValuePair<string, string>> collectedOffers =
             new List<KeyValuePair<string, string>>();
         private string acceptedJudge;
@@ -99,12 +102,14 @@ namespace SharkTank.Simulator
         private bool offerAccepted;
         private bool finishEndPressed;
         private bool finishRestartPressed;
-        private bool summaryContinuePressed;
         private bool finishFlowTestMode;
         private string apiSessionId;
-        private JudgeFeedbackData[] pendingApiFeedback;
+        private SharkTankApiClient.SharkSetup[] activeAgentProfiles;
         private bool[] apiJudgesDecided;
         private SharkTankApiClient apiClient;
+        private bool playerFeedbackCameraPositioned;
+        private bool apiWaitActive;
+        private bool pauseButtonAvailableBeforeApiWait;
         private Vector3 platformFinalPosition;
         private bool hasCapturedPlatformFinalPosition;
 
@@ -187,14 +192,6 @@ namespace SharkTank.Simulator
                 judgeFeedbackSequence.OnJudgeSpeakingStarted += HandleJudgeSpeakingStarted;
             }
 
-            if (sessionSummaryUI != null)
-            {
-                sessionSummaryUI.OnTextFinished -= HandleSummaryTextFinished;
-                sessionSummaryUI.OnTextFinished += HandleSummaryTextFinished;
-                sessionSummaryUI.OnContinuePressed -= HandleSummaryContinuePressed;
-                sessionSummaryUI.OnContinuePressed += HandleSummaryContinuePressed;
-            }
-
             if (offerUI != null)
             {
                 offerUI.OnDecision -= HandleOfferDecision;
@@ -212,6 +209,8 @@ namespace SharkTank.Simulator
 
         private void OnDisable()
         {
+            EndApiWait();
+
             if (userInputScreen != null)
             {
                 userInputScreen.OnSubmitted -= HandleResponseSubmitted;
@@ -228,12 +227,6 @@ namespace SharkTank.Simulator
                 judgeFeedbackSequence.OnFeedbackFinished -= HandleFeedbackFinished;
                 judgeFeedbackSequence.OnJudgeQuestionAsked -= HandleJudgeQuestionAsked;
                 judgeFeedbackSequence.OnJudgeSpeakingStarted -= HandleJudgeSpeakingStarted;
-            }
-
-            if (sessionSummaryUI != null)
-            {
-                sessionSummaryUI.OnTextFinished -= HandleSummaryTextFinished;
-                sessionSummaryUI.OnContinuePressed -= HandleSummaryContinuePressed;
             }
 
             if (offerUI != null)
@@ -587,10 +580,7 @@ namespace SharkTank.Simulator
 
                 if (scriptedQuestionAnswers.Count >= 3)
                 {
-                    userInputScreen.Show(
-                        "Los tiburones están decidiendo si harán una oferta.",
-                        "Espera mientras evalúan tus respuestas.");
-                    userInputScreen.SetInteractable(false);
+                    userInputScreen.ShowStatus("Los tiburones están decidiendo si harán una oferta.");
                 }
 
                 judgeFeedbackSequence.CompleteQuestionResponse();
@@ -598,30 +588,27 @@ namespace SharkTank.Simulator
                 yield break;
             }
 
-            SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput> result =
-                new SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput>();
-            yield return apiClient.SendMessage(apiSessionId, response, result);
-            if (!result.Succeeded)
+            if (currentQuestionJudgeIndex < 0 ||
+                currentQuestionJudgeIndex >= questionRoundsCompletedByJudge.Length)
             {
-                Debug.LogError("Could not send the answer to the judge API: " + result.Error, this);
-                ShowQuestionRetry();
-                responseCoroutine = null;
-                yield break;
+                Debug.LogError(
+                    "Could not apply the question limit because the active judge index is invalid: " +
+                    currentQuestionJudgeIndex + ".",
+                    this);
+            }
+            else
+            {
+                questionRoundsCompletedByJudge[currentQuestionJudgeIndex]++;
             }
 
-            questionRoundsCompleted++;
-            if (!TryBuildFeedback(result.Value, false, out JudgeFeedbackData[] feedback, out string error))
-            {
-                questionRoundsCompleted--;
-                Debug.LogError("The judge API returned unusable feedback: " + error, this);
-                ShowQuestionRetry();
-                responseCoroutine = null;
-                yield break;
-            }
-
-            pendingApiFeedback = feedback;
-            Debug.Log("Respuesta de " + currentQuestionJudgeName + " enviada a los agentes: " + response, this);
+            pendingQuestionAnswers.Add(
+                "Respuesta a (" + currentQuestionJudgeName + ")\n" + response);
+            Debug.Log(
+                "Saved the answer for " + currentQuestionJudgeName +
+                "; it will be sent with the other judge answers after CONTINUAR.",
+                this);
             userInputScreen.ClearQuestionJudgeCamera();
+            currentQuestionJudgeIndex = -1;
             currentStage = questionReturnStage;
             judgeFeedbackSequence.CompleteQuestionResponse();
             responseCoroutine = null;
@@ -630,6 +617,7 @@ namespace SharkTank.Simulator
         private IEnumerator HideInputAndStartScriptedOfferTest(string pitch)
         {
             yield return userInputScreen.HideAndWait(false);
+            ShowApiWait("Registrando tu pitch con los tiburones...");
 
             SharkTankApiClient.SharkSetup[] profiles = BuildProfilesFromCustomization();
             SharkTankApiClient.OperationResult<SharkTankApiClient.SessionOutput> sessionResult =
@@ -643,18 +631,18 @@ namespace SharkTank.Simulator
                 yield break;
             }
 
+            activeAgentProfiles = new[] { profiles[0] };
             apiSessionId = sessionResult.Value.session_id;
             scriptedAgentInitialResponse = null;
             scriptedQuestionAnswers.Clear();
+            pendingQuestionAnswers.Clear();
             collectedOffers.Clear();
             acceptedJudge = null;
             acceptedOfferText = null;
             Array.Clear(apiJudgesDecided, 0, apiJudgesDecided.Length);
+            Array.Clear(questionRoundsCompletedByJudge, 0, questionRoundsCompletedByJudge.Length);
 
-            userInputScreen.Show(
-                "Registrando tu pitch con los tiburones.",
-                "Espera mientras se prepara la ronda de preguntas.");
-            userInputScreen.SetInteractable(false);
+            ShowApiWait("Registrando tu pitch con los tiburones...");
 
             SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput> pitchResult =
                 new SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput>();
@@ -663,6 +651,7 @@ namespace SharkTank.Simulator
                 "Pitch inicial del emprendedor:\n" + pitch +
                 "\n\nInicia la conversación haciendo preguntas si necesitas aclaraciones. No tomes todavía la decisión final.",
                 pitchResult);
+            EndApiWait();
             if (!pitchResult.Succeeded)
             {
                 FailScriptedOfferTest("Could not send the initial pitch to the offer-test agent: " + pitchResult.Error);
@@ -699,6 +688,8 @@ namespace SharkTank.Simulator
         private IEnumerator HideInputAndPlayFeedback(string response)
         {
             yield return userInputScreen.HideAndWait(false);
+            ShowApiWait("Registrando tu pitch con los tiburones...");
+            playerFeedbackCameraPositioned = false;
 
             SharkTankApiClient.OperationResult<SharkTankApiClient.SessionOutput> sessionResult =
                 new SharkTankApiClient.OperationResult<SharkTankApiClient.SessionOutput>();
@@ -707,7 +698,7 @@ namespace SharkTank.Simulator
                 useSingleAgentTestMode ? new[] { configuredProfiles[0] } : configuredProfiles;
             Debug.Log(
                 useSingleAgentTestMode
-                    ? "Creating API session with exactly 1 agent: " + agentProfiles[0].name + ". Judges 2 and 3 use hardcoded feedback."
+                    ? "Creating API session with exactly 1 agent: " + configuredProfiles[0].name + ". Judges 2 and 3 use hardcoded feedback."
                     : "Creating API session with all 3 configured agents.",
                 this);
             yield return apiClient.CreateSession(
@@ -721,18 +712,21 @@ namespace SharkTank.Simulator
                 yield break;
             }
 
+            activeAgentProfiles = selectedProfiles;
             apiSessionId = sessionResult.Value.session_id;
-            questionRoundsCompleted = 0;
+            currentQuestionJudgeIndex = -1;
             decisionRoundIndex = 0;
             Array.Clear(apiJudgesDecided, 0, apiJudgesDecided.Length);
+            Array.Clear(questionRoundsCompletedByJudge, 0, questionRoundsCompletedByJudge.Length);
             collectedOffers.Clear();
             acceptedJudge = null;
             acceptedOfferText = null;
-            pendingApiFeedback = null;
+            pendingQuestionAnswers.Clear();
 
             SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput> result =
                 new SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput>();
             yield return apiClient.SendMessage(apiSessionId, response, result);
+            EndApiWait();
             if (!result.Succeeded)
             {
                 Debug.LogError("Could not send the pitch to the judge API: " + result.Error, this);
@@ -741,7 +735,7 @@ namespace SharkTank.Simulator
                 yield break;
             }
 
-            if (!TryBuildFeedback(result.Value, false, out JudgeFeedbackData[] feedback, out string error))
+            if (!TryBuildFeedback(result.Value, out JudgeFeedbackData[] feedback, out string error))
             {
                 Debug.LogError("The judge API returned unusable pitch feedback: " + error, this);
                 ShowPitchRetry();
@@ -749,6 +743,7 @@ namespace SharkTank.Simulator
                 yield break;
             }
 
+            yield return userInputScreen.HideAndWait(false);
             if (!judgeFeedbackSequence.Play(feedback, true, true))
             {
                 FailApiFlow("Pitch feedback could not start.");
@@ -760,31 +755,28 @@ namespace SharkTank.Simulator
         }
 
         /// <summary>
-        /// Copies the agent profiles and applies the judge modifiers chosen in the customization screen
-        /// (modifier1 = escepticismo, modifier2 = presión). Falls back to the Inspector values without a GameManager.
+        /// Builds API profiles from GameManager customization, using Inspector profiles only as a fallback.
         /// </summary>
         private SharkTankApiClient.SharkSetup[] BuildProfilesFromCustomization()
         {
             GameManager gm = GameManager.Instance;
-            SharkTankApiClient.SharkSetup[] profiles = new SharkTankApiClient.SharkSetup[agentProfiles.Length];
-
-            for (int i = 0; i < agentProfiles.Length; i++)
+            if (gm == null && (agentProfiles == null || agentProfiles.Length != GameManager.JudgeCount))
             {
-                SharkTankApiClient.SharkSetup source = agentProfiles[i];
-                SharkTankApiClient.SharkSetup profile = new SharkTankApiClient.SharkSetup
+                throw new InvalidOperationException(
+                    "Judge API profiles cannot be built because GameManager and valid fallback profiles are unavailable.");
+            }
+
+            SharkTankApiClient.SharkSetup[] profiles =
+                new SharkTankApiClient.SharkSetup[GameManager.JudgeCount];
+            for (int i = 0; i < GameManager.JudgeCount; i++)
+            {
+                SharkTankApiClient.SharkSetup fallbackProfile = gm == null ? agentProfiles[i] : null;
+                profiles[i] = new SharkTankApiClient.SharkSetup
                 {
-                    name = gm != null ? gm.GetJudgeName(i) : source.name,
-                    modifier1 = source.modifier1,
-                    modifier2 = source.modifier2
+                    name = gm != null ? gm.GetJudgeName(i) : fallbackProfile.name,
+                    modifier1 = gm != null ? gm.GetJudgeValue(i, 0) : fallbackProfile.modifier1,
+                    modifier2 = gm != null ? gm.GetJudgeValue(i, 1) : fallbackProfile.modifier2
                 };
-
-                if (gm != null && i < GameManager.JudgeCount)
-                {
-                    profile.modifier1 = gm.GetJudgeValue(i, 0);
-                    profile.modifier2 = gm.GetJudgeValue(i, 1);
-                }
-
-                profiles[i] = profile;
             }
 
             return profiles;
@@ -795,7 +787,7 @@ namespace SharkTank.Simulator
             switch (currentStage)
             {
                 case TestStage.PitchFeedback:
-                    if (pendingApiFeedback == null && judgeFeedbackSequence.AreAllJudgesDecided)
+                    if (pendingQuestionAnswers.Count == 0 && judgeFeedbackSequence.AreAllJudgesDecided)
                     {
                         StartOfferPhase();
                         break;
@@ -804,14 +796,7 @@ namespace SharkTank.Simulator
                     currentStage = TestStage.DecisionRound;
                     decisionRoundIndex = 0;
                     Debug.Log("La ronda del pitch terminó. Continuando con las respuestas de los agentes.", this);
-                    if (pendingApiFeedback != null)
-                    {
-                        PlayPendingFeedback();
-                    }
-                    else
-                    {
-                        StartFinalDecisionRequest();
-                    }
+                    StartJudgeResponseRound();
                     break;
 
                 case TestStage.ScriptedQuestionOfferTest:
@@ -819,31 +804,26 @@ namespace SharkTank.Simulator
                     break;
 
                 case TestStage.DecisionRound:
-                    if (judgeFeedbackSequence.AreAllJudgesDecided)
+                    if (pendingQuestionAnswers.Count == 0 && judgeFeedbackSequence.AreAllJudgesDecided)
                     {
                         StartOfferPhase();
-                        break;
-                    }
-
-                    if (pendingApiFeedback != null)
-                    {
-                        decisionRoundIndex++;
-                        PlayPendingFeedback();
                     }
                     else
                     {
-                        StartFinalDecisionRequest();
+                        decisionRoundIndex++;
+                        StartJudgeResponseRound();
                     }
                     break;
 
-                case TestStage.FinalDecision:
-                    if (judgeFeedbackSequence.AreAllJudgesDecided)
+                case TestStage.JudgeResponseRound:
+                    if (pendingQuestionAnswers.Count == 0 && judgeFeedbackSequence.AreAllJudgesDecided)
                     {
                         StartOfferPhase();
                     }
                     else
                     {
-                        FailApiFlow("The final-decision response did not resolve every active judge.");
+                        decisionRoundIndex++;
+                        StartJudgeResponseRound();
                     }
                     break;
 
@@ -856,6 +836,7 @@ namespace SharkTank.Simulator
         {
             if (currentStage != TestStage.PitchFeedback &&
                 currentStage != TestStage.DecisionRound &&
+                currentStage != TestStage.JudgeResponseRound &&
                 currentStage != TestStage.ScriptedQuestionOfferTest)
             {
                 Debug.LogWarning("SimulatorController received a judge question outside a judge feedback round.", this);
@@ -864,6 +845,7 @@ namespace SharkTank.Simulator
 
             questionReturnStage = currentStage;
             currentStage = TestStage.AnswerInput;
+            currentQuestionJudgeIndex = judgeIndex;
             currentQuestionJudgeName = judgeName;
             currentQuestionText = question;
             currentQuestionHint = hint;
@@ -892,7 +874,7 @@ namespace SharkTank.Simulator
                 return;
             }
 
-            currentStage = TestStage.FinalDecision;
+            currentStage = TestStage.JudgeResponseRound;
             responseCoroutine = StartCoroutine(RequestScriptedTestOffer());
         }
 
@@ -908,10 +890,7 @@ namespace SharkTank.Simulator
 
             if (string.Equals(response.type?.Trim(), "question", StringComparison.OrdinalIgnoreCase))
             {
-                userInputScreen.Show(
-                    "Los tiburones están preparando sus propuestas.",
-                    "Espera mientras evalúan tus respuestas.");
-                userInputScreen.SetInteractable(false);
+                ShowApiWait("Los tiburones están preparando sus propuestas...");
 
                 StringBuilder prompt = new StringBuilder();
                 prompt.AppendLine("Respuestas del emprendedor a las preguntas hardcodeadas:");
@@ -929,6 +908,7 @@ namespace SharkTank.Simulator
                 SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput> result =
                     new SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput>();
                 yield return apiClient.SendMessage(apiSessionId, prompt.ToString(), result);
+                EndApiWait();
                 if (!result.Succeeded)
                 {
                     FailScriptedOfferTest("Could not request the real test offer: " + result.Error);
@@ -1050,111 +1030,210 @@ namespace SharkTank.Simulator
 
         private bool TryBuildFeedback(
             SharkTankApiClient.RoundOutput round,
-            bool isFinalDecision,
             out JudgeFeedbackData[] feedback,
             out string error)
         {
             feedback = null;
             error = null;
-            if (round == null || round.responses == null)
+            if (round == null)
             {
-                error = "The response did not contain a responses list.";
+                error = "The response could not be parsed.";
                 return false;
+            }
+
+            if (activeAgentProfiles == null ||
+                activeAgentProfiles.Length != (useSingleAgentTestMode ? 1 : 3))
+            {
+                error = "The active API agent profiles are unavailable or invalid.";
+                return false;
+            }
+
+            bool[] updatedJudgeDecisions = (bool[])apiJudgesDecided.Clone();
+            List<KeyValuePair<string, string>> newOffers =
+                new List<KeyValuePair<string, string>>();
+            HashSet<string> configuredNames =
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (SharkTankApiClient.SharkSetup profile in activeAgentProfiles)
+            {
+                configuredNames.Add(profile.name);
             }
 
             Dictionary<string, SharkTankApiClient.SharkResponse> responsesByName =
                 new Dictionary<string, SharkTankApiClient.SharkResponse>(StringComparer.OrdinalIgnoreCase);
-            foreach (SharkTankApiClient.SharkResponse response in round.responses)
+            HashSet<string> invalidResponseNames =
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            SharkTankApiClient.SharkResponse[] responses =
+                round.responses ?? new SharkTankApiClient.SharkResponse[0];
+            if (round.responses == null)
+            {
+                Debug.LogWarning(
+                    "The judge API returned a null responses list; active judges will use the fail-safe exit.",
+                    this);
+            }
+
+            foreach (SharkTankApiClient.SharkResponse response in responses)
             {
                 if (response == null || string.IsNullOrWhiteSpace(response.shark))
                 {
-                    error = "A response is missing its shark name.";
-                    return false;
+                    Debug.LogWarning(
+                        "The judge API returned a response without a shark name; unmatched judges will use the fail-safe exit.",
+                        this);
+                    continue;
+                }
+
+                if (!configuredNames.Contains(response.shark))
+                {
+                    Debug.LogWarning("Ignoring an API response from unconfigured judge " + response.shark + ".", this);
+                    continue;
+                }
+
+                if (invalidResponseNames.Contains(response.shark))
+                {
+                    continue;
                 }
 
                 if (responsesByName.ContainsKey(response.shark))
                 {
-                    error = "The response contains a duplicate entry for " + response.shark + ".";
-                    return false;
+                    responsesByName.Remove(response.shark);
+                    invalidResponseNames.Add(response.shark);
+                    Debug.LogWarning(
+                        "The judge API returned duplicate responses for " + response.shark +
+                        "; that judge will use the fail-safe exit.",
+                        this);
+                    continue;
                 }
 
                 responsesByName.Add(response.shark, response);
             }
 
-            if (useSingleAgentTestMode)
+            if (round.statuses == null)
             {
-                foreach (string responseName in responsesByName.Keys)
-                {
-                    if (!string.Equals(
-                            responseName,
-                            agentProfiles[0].name,
-                            StringComparison.OrdinalIgnoreCase))
-                    {
-                        error = "Single-agent test expected only " + agentProfiles[0].name +
-                                " but the API also returned " + responseName + ".";
-                        return false;
-                    }
-                }
+                string statusError = string.IsNullOrWhiteSpace(round.statusesError)
+                    ? "The response did not contain a valid statuses object."
+                    : round.statusesError;
+                Debug.LogWarning(
+                    statusError + " Valid response types will be used for this round.",
+                    this);
             }
 
             JudgeFeedbackData[] combinedFeedback = useSingleAgentTestMode
-                ? CreateTestFeedback(isFinalDecision ? false : currentStage == TestStage.PitchFeedback, decisionRoundIndex)
+                ? CreateTestFeedback(currentStage == TestStage.PitchFeedback, decisionRoundIndex)
                 : new JudgeFeedbackData[3];
 
             for (int judgeIndex = 0; judgeIndex < 3; judgeIndex++)
             {
-                string sharkName = agentProfiles[judgeIndex].name;
                 if (useSingleAgentTestMode && judgeIndex > 0)
                 {
                     continue;
                 }
 
-                if (!responsesByName.TryGetValue(sharkName, out SharkTankApiClient.SharkResponse response))
+                string sharkName = activeAgentProfiles[judgeIndex].name;
+                if (judgeFeedbackSequence.HasJudgeAlreadyPresentedDecision(judgeIndex))
                 {
-                    if (apiJudgesDecided[judgeIndex])
+                    if (responsesByName.ContainsKey(sharkName) || invalidResponseNames.Contains(sharkName))
                     {
-                        combinedFeedback[judgeIndex] = new JudgeFeedbackData(
-                            sharkName,
-                            0,
-                            null,
-                            null,
-                            skipFeedback: true);
-                        continue;
+                        Debug.LogWarning(
+                            "Ignoring a later API response from judge " + sharkName +
+                            " because their decision was already presented to the player.",
+                            this);
                     }
 
-                    error = "The response is missing active judge " + sharkName + ".";
-                    return false;
+                    updatedJudgeDecisions[judgeIndex] = true;
+                    combinedFeedback[judgeIndex] = new JudgeFeedbackData(
+                        sharkName,
+                        0,
+                        null,
+                        null,
+                        skipFeedback: true);
+                    continue;
+                }
+
+                if (invalidResponseNames.Contains(sharkName))
+                {
+                    combinedFeedback[judgeIndex] = CreateJudgeFailSafeOut(sharkName, "duplicate responses");
+                    updatedJudgeDecisions[judgeIndex] = true;
+                    continue;
+                }
+
+                if (!responsesByName.TryGetValue(sharkName, out SharkTankApiClient.SharkResponse response))
+                {
+                    combinedFeedback[judgeIndex] = HasOutStatus(round, sharkName)
+                        ? CreateJudgeOutWithoutResponse(sharkName)
+                        : CreateJudgeFailSafeOut(sharkName, "missing response");
+                    updatedJudgeDecisions[judgeIndex] = true;
+                    continue;
                 }
 
                 if (string.IsNullOrWhiteSpace(response.content))
                 {
-                    error = "The response from " + sharkName + " has no content.";
-                    return false;
+                    combinedFeedback[judgeIndex] = HasOutStatus(round, sharkName) ||
+                                                   string.Equals(
+                                                       response.type?.Trim(),
+                                                       "out",
+                                                       StringComparison.OrdinalIgnoreCase)
+                        ? CreateJudgeOutWithoutResponse(sharkName)
+                        : CreateJudgeFailSafeOut(sharkName, "empty response content");
+                    updatedJudgeDecisions[judgeIndex] = true;
+                    continue;
                 }
 
                 string responseType = response.type?.Trim().ToLowerInvariant();
-                bool isOut = responseType == "out";
-                bool isOffer = isFinalDecision && responseType == "in";
-                bool isQuestion = responseType == "question";
-                if (!isOut && !isQuestion && responseType != "in")
+                if (responseType != "out" && responseType != "question" && responseType != "in")
                 {
-                    error = "The response from " + sharkName + " has an unsupported type: " + response.type + ".";
-                    return false;
+                    combinedFeedback[judgeIndex] =
+                        CreateJudgeFailSafeOut(sharkName, "unsupported response type '" + response.type + "'");
+                    updatedJudgeDecisions[judgeIndex] = true;
+                    continue;
                 }
+
+                string status = responseType;
+                if (round.statuses != null)
+                {
+                    if (!round.statuses.TryGetValue(sharkName, out status))
+                    {
+                        combinedFeedback[judgeIndex] =
+                            CreateJudgeFailSafeOut(sharkName, "missing status");
+                        updatedJudgeDecisions[judgeIndex] = true;
+                        continue;
+                    }
+
+                    status = status?.Trim().ToLowerInvariant();
+                    if (status != "pending" && status != "question" && status != "in" && status != "out")
+                    {
+                        combinedFeedback[judgeIndex] =
+                            CreateJudgeFailSafeOut(sharkName, "unsupported status '" + status + "'");
+                        updatedJudgeDecisions[judgeIndex] = true;
+                        continue;
+                    }
+
+                    if (responseType != status)
+                    {
+                        combinedFeedback[judgeIndex] =
+                            CreateJudgeFailSafeOut(sharkName, "response type/status mismatch");
+                        updatedJudgeDecisions[judgeIndex] = true;
+                        continue;
+                    }
+                }
+
+                bool isOut = status == "out";
+                bool isOffer = status == "in";
+                bool isQuestion = status == "question";
+                if (isQuestion && questionRoundsCompletedByJudge[judgeIndex] >= maxQuestionRounds)
+                {
+                    combinedFeedback[judgeIndex] = CreateJudgeOutAfterQuestionLimit(sharkName);
+                    updatedJudgeDecisions[judgeIndex] = true;
+                    continue;
+                }
+
                 if (isOffer)
                 {
-                    collectedOffers.Add(
+                    newOffers.Add(
                         new KeyValuePair<string, string>(sharkName, ExtractOfferTerms(response.content)));
-                }
-                if (isFinalDecision && isQuestion)
-                {
-                    error = "The final-decision response from " + sharkName + " was another question.";
-                    return false;
                 }
 
                 if (isOut || isOffer)
                 {
-                    apiJudgesDecided[judgeIndex] = true;
+                    updatedJudgeDecisions[judgeIndex] = true;
                 }
 
                 combinedFeedback[judgeIndex] = new JudgeFeedbackData(
@@ -1164,17 +1243,80 @@ namespace SharkTank.Simulator
                     null,
                     isOut: isOut,
                     outText: isOut ? response.content : null,
-                    question: isQuestion && questionRoundsCompleted < maxQuestionRounds
-                        ? BuildQuestionPrompt(response.content)
-                        : null,
+                    question: isQuestion ? BuildQuestionPrompt(response.content) : null,
                     offerText: isOffer ? response.content : null,
                     hint: response.hint,
                     isApiResponse: true,
                     speechSegments: SplitApiSpeech(response.content));
             }
 
+            Array.Copy(updatedJudgeDecisions, apiJudgesDecided, apiJudgesDecided.Length);
+            collectedOffers.AddRange(newOffers);
             feedback = combinedFeedback;
             return true;
+        }
+
+        private static bool HasOutStatus(SharkTankApiClient.RoundOutput round, string sharkName)
+        {
+            return round.statuses != null &&
+                   round.statuses.TryGetValue(sharkName, out string status) &&
+                   string.Equals(status?.Trim(), "out", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private JudgeFeedbackData CreateJudgeOutWithoutResponse(string judgeName)
+        {
+            const string outSpeech = "Ya estoy fuera. No haré una oferta.";
+            Debug.LogWarning(
+                "Judge " + judgeName + " was marked out without a response; presenting the out-status fallback.",
+                this);
+
+            return new JudgeFeedbackData(
+                judgeName,
+                0,
+                null,
+                null,
+                isOut: true,
+                outText: outSpeech,
+                isApiResponse: true,
+                speechSegments: new[] { outSpeech });
+        }
+
+        private JudgeFeedbackData CreateJudgeOutAfterQuestionLimit(string judgeName)
+        {
+            const string outSpeech = "He alcanzado mi límite de preguntas. Estoy fuera y no haré una oferta.";
+            Debug.LogWarning(
+                "Judge " + judgeName + " asked another question after the " +
+                maxQuestionRounds + "-question limit; forcing the judge out.",
+                this);
+
+            return new JudgeFeedbackData(
+                judgeName,
+                0,
+                null,
+                null,
+                isOut: true,
+                outText: outSpeech,
+                isApiResponse: true,
+                speechSegments: new[] { outSpeech });
+        }
+
+        private JudgeFeedbackData CreateJudgeFailSafeOut(string judgeName, string failureReason)
+        {
+            const string failSafeSpeech =
+                "No puedo continuar con la evaluación por un problema técnico. Estoy fuera y no haré una oferta.";
+            Debug.LogWarning(
+                "Judge " + judgeName + " received the fail-safe out response due to " + failureReason + ".",
+                this);
+
+            return new JudgeFeedbackData(
+                judgeName,
+                0,
+                null,
+                null,
+                isOut: true,
+                outText: failSafeSpeech,
+                isApiResponse: true,
+                speechSegments: new[] { failSafeSpeech });
         }
 
         private static string[] SplitApiSpeech(string content)
@@ -1359,25 +1501,17 @@ namespace SharkTank.Simulator
                    character == '}';
         }
 
-        private void PlayPendingFeedback()
+        private void StartJudgeResponseRound()
         {
-            JudgeFeedbackData[] feedback = pendingApiFeedback;
-            pendingApiFeedback = null;
-            if (feedback == null || !judgeFeedbackSequence.Play(feedback, false, true))
-            {
-                FailApiFlow("The next agent feedback round could not be started.");
-            }
-        }
-
-        private void StartFinalDecisionRequest()
-        {
-            if (currentStage == TestStage.FinalDecision || currentStage == TestStage.Summary)
+            if (currentStage == TestStage.Summary || responseCoroutine != null)
             {
                 return;
             }
 
-            currentStage = TestStage.FinalDecision;
-            if (useSingleAgentTestMode && apiJudgesDecided[0])
+            currentStage = TestStage.JudgeResponseRound;
+            if (useSingleAgentTestMode &&
+                apiJudgesDecided[0] &&
+                pendingQuestionAnswers.Count == 0)
             {
                 JudgeFeedbackData[] feedback = CreateTestFeedback(false, decisionRoundIndex);
                 feedback[0].skipFeedback = true;
@@ -1394,42 +1528,124 @@ namespace SharkTank.Simulator
                 return;
             }
 
-            responseCoroutine = StartCoroutine(RequestFinalDecisions());
+            responseCoroutine = StartCoroutine(RequestJudgeResponseRound());
         }
 
-        private IEnumerator RequestFinalDecisions()
+        private IEnumerator RequestJudgeResponseRound()
         {
-            const string finalDecisionPrompt =
-                "Las rondas de preguntas ya terminaron. No hagas más preguntas. Toma tu decisión final: " +
-                "si haces una oferta, responde con type 'in' e incluye únicamente los términos concretos " +
-                "(monto, moneda y porcentaje de la empresa) en content, sin resumen ni justificación; " +
-                "si no harás una oferta, responde con type 'out' y explica por qué.";
+            const string judgeResponseRoundPrompt =
+                "Evalúa de forma independiente la respuesta o respuestas más recientes del emprendedor. Para esta ronda, " +
+                "cada tiburón activo debe elegir exactamente un type: 'question' si necesita otra aclaración, " +
+                "'in' si hace una oferta concreta, o 'out' si se retira. Si eliges 'question', formula una " +
+                "pregunta clara para el emprendedor y continúa activo hasta recibir su respuesta. En 'in', " +
+                "incluye los términos concretos de la oferta.";
+            int answerCount = pendingQuestionAnswers.Count;
+            string message = BuildJudgeResponseRoundMessage(judgeResponseRoundPrompt);
+            pendingQuestionAnswers.Clear();
+            if (answerCount > 0)
+            {
+                Debug.Log(
+                    "Sending " + answerCount +
+                    " accumulated judge answers after the player pressed CONTINUAR.",
+                    this);
+            }
+
             SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput> result =
                 new SharkTankApiClient.OperationResult<SharkTankApiClient.RoundOutput>();
-            yield return apiClient.SendMessage(apiSessionId, finalDecisionPrompt, result);
+            ShowApiWait("Los tiburones están preparando sus respuestas...");
+            yield return apiClient.SendMessage(apiSessionId, message, result);
             if (!result.Succeeded)
             {
-                FailApiFlow("Could not request final decisions: " + result.Error);
+                FailApiFlow("Could not request the next judge response round: " + result.Error);
                 yield break;
             }
 
-            if (!TryBuildFeedback(result.Value, true, out JudgeFeedbackData[] feedback, out string error))
+            if (!TryBuildFeedback(result.Value, out JudgeFeedbackData[] feedback, out string error))
             {
-                FailApiFlow("The final-decision response was unusable: " + error);
+                FailApiFlow("The judge response round was unusable: " + error);
                 yield break;
             }
 
+            EndApiWait();
+            yield return userInputScreen.HideAndWait(false);
             if (!judgeFeedbackSequence.Play(
                     feedback,
                     false,
                     true,
                     skipReturnToUserAfterOverview: true))
             {
-                FailApiFlow("Final judge decisions could not be presented.");
+                FailApiFlow("The next judge response round could not be presented.");
                 yield break;
             }
 
             responseCoroutine = null;
+        }
+
+        private string BuildJudgeResponseRoundMessage(string judgeResponseRoundPrompt)
+        {
+            List<string> finalDecisionJudgeNames = new List<string>();
+            if (activeAgentProfiles != null)
+            {
+                int judgeCount = Mathf.Min(activeAgentProfiles.Length, questionRoundsCompletedByJudge.Length);
+                for (int judgeIndex = 0; judgeIndex < judgeCount; judgeIndex++)
+                {
+                    if (questionRoundsCompletedByJudge[judgeIndex] < maxQuestionRounds ||
+                        apiJudgesDecided[judgeIndex])
+                    {
+                        continue;
+                    }
+
+                    string judgeName = activeAgentProfiles[judgeIndex].name;
+                    if (!string.IsNullOrWhiteSpace(judgeName))
+                    {
+                        finalDecisionJudgeNames.Add(judgeName);
+                    }
+                }
+            }
+
+            StringBuilder message = new StringBuilder();
+            if (finalDecisionJudgeNames.Count > 0)
+            {
+                message.AppendLine("ESPECIFICACIÓN DE LA RONDA FINAL:");
+                message.AppendLine(
+                    "Los siguientes jueces alcanzaron el límite de " + maxQuestionRounds +
+                    " preguntas respondidas. En esta ronda DEBEN decidir si están 'in' o 'out'; " +
+                    "no pueden hacer más preguntas:");
+                foreach (string judgeName in finalDecisionJudgeNames)
+                {
+                    message.AppendLine("- " + judgeName);
+                }
+
+                message.AppendLine();
+            }
+
+            if (pendingQuestionAnswers.Count > 0)
+            {
+                message.AppendLine("Respuestas del emprendedor a las preguntas de los jueces en esta ronda:");
+                message.AppendLine();
+                foreach (string answer in pendingQuestionAnswers)
+                {
+                    message.AppendLine(answer);
+                    message.AppendLine();
+                }
+            }
+
+            if (finalDecisionJudgeNames.Count > 0)
+            {
+                message.AppendLine(
+                    "Para los jueces activos que no aparecen en la especificación de ronda final, elige " +
+                    "exactamente un type: 'question', 'in' o 'out'. Los jueces enumerados arriba deben " +
+                    "elegir 'in' o 'out' y no pueden preguntar.");
+                message.AppendLine(
+                    "Si un juez activo elige 'question', formula una pregunta clara y continúa activo " +
+                    "hasta recibir la respuesta del emprendedor. En 'in', incluye los términos concretos de la oferta.");
+            }
+            else
+            {
+                message.AppendLine(judgeResponseRoundPrompt);
+            }
+
+            return message.ToString().TrimEnd();
         }
 
         private void StartSummaryRequest()
@@ -1472,7 +1688,7 @@ namespace SharkTank.Simulator
 
         private IEnumerator RunOfferDecisions()
         {
-            userInputScreen.CutCameraToPose(topDownCameraPose);
+            yield return MoveCameraToPlayerForFeedback();
 
             foreach (KeyValuePair<string, string> offer in collectedOffers)
             {
@@ -1525,6 +1741,8 @@ namespace SharkTank.Simulator
 
         private void StopActiveSimulatorCoroutines()
         {
+            EndApiWait();
+
             if (responseCoroutine != null)
             {
                 StopCoroutine(responseCoroutine);
@@ -1619,11 +1837,10 @@ namespace SharkTank.Simulator
             currentQuestionText = null;
             currentQuestionHint = null;
             decisionRoundIndex = 0;
-            questionRoundsCompleted = 0;
+            currentQuestionJudgeIndex = -1;
             scriptedAgentInitialResponse = null;
             scriptedQuestionAnswers.Clear();
-            summaryTextFinished = false;
-            summaryContinuePressed = false;
+            pendingQuestionAnswers.Clear();
             collectedOffers.Clear();
             acceptedJudge = null;
             acceptedOfferText = null;
@@ -1631,8 +1848,9 @@ namespace SharkTank.Simulator
             offerAccepted = false;
             finishEndPressed = false;
             finishRestartPressed = false;
-            pendingApiFeedback = null;
+            playerFeedbackCameraPositioned = false;
             Array.Clear(apiJudgesDecided, 0, apiJudgesDecided.Length);
+            Array.Clear(questionRoundsCompletedByJudge, 0, questionRoundsCompletedByJudge.Length);
         }
 
         private IEnumerator ReturnToMenu()
@@ -1671,6 +1889,16 @@ namespace SharkTank.Simulator
                 text.AppendLine("Calidad del pitch: " + s.pitch_quality.score + "/10");
                 text.AppendLine();
             }
+            else if (!summary.Succeeded)
+            {
+                text.AppendLine("No se pudo obtener la evaluación final del coach.");
+                text.AppendLine();
+            }
+            else
+            {
+                text.AppendLine("La evaluación final del coach llegó incompleta.");
+                text.AppendLine();
+            }
 
             if (acceptedJudge != null)
             {
@@ -1691,7 +1919,7 @@ namespace SharkTank.Simulator
 
         private IEnumerator RequestSummaryAndShow()
         {
-            yield return userInputScreen.MoveCameraToPose(playerCameraPose);
+            yield return MoveCameraToPlayerForFeedback();
 
             if (sessionSummaryUI == null)
             {
@@ -1700,8 +1928,6 @@ namespace SharkTank.Simulator
             else
             {
                 yield return sessionSummaryUI.Show();
-                summaryTextFinished = false;
-                summaryContinuePressed = false;
                 sessionSummaryUI.ShowText(
                     "Evaluación final",
                     "Los tiburones están procesando la evaluación de tu pitch y tus respuestas. Espera un momento.",
@@ -1710,52 +1936,21 @@ namespace SharkTank.Simulator
 
             SharkTankApiClient.OperationResult<SharkTankApiClient.SummaryOutput> result =
                 new SharkTankApiClient.OperationResult<SharkTankApiClient.SummaryOutput>();
+            BeginApiWait();
             yield return apiClient.GetSummary(apiSessionId, result);
-            string summaryText = null;
+            EndApiWait();
             if (!result.Succeeded)
             {
-                summaryText = "No se pudo obtener la evaluación final del coach. " + result.Error;
-                Debug.LogError(summaryText, this);
+                Debug.LogError("No se pudo obtener la evaluación final del coach. " + result.Error, this);
             }
             else if (!IsValidSummary(result.Value))
             {
-                summaryText = "La evaluación final del coach llegó incompleta y no se puede presentar.";
-                Debug.LogError(summaryText, this);
-            }
-            else
-            {
-                summaryText = BuildSummaryCategoryStats(result.Value);
+                Debug.LogError("La evaluación final del coach llegó incompleta y no se puede presentar.", this);
             }
 
             if (sessionSummaryUI != null)
             {
-                summaryTextFinished = false;
-                sessionSummaryUI.ShowText(
-                    "Resumen de desempeño",
-                    summaryText,
-                    showArrowWhenFinished: false);
-                yield return new WaitUntil(() => summaryTextFinished);
-
-                if (!result.Succeeded || !IsValidSummary(result.Value))
-                {
-                    summaryContinuePressed = false;
-                    sessionSummaryUI.ShowContinue();
-                    yield return new WaitUntil(() => summaryContinuePressed);
-                }
-
                 yield return sessionSummaryUI.Hide();
-            }
-
-            SharkTankApiClient.OperationResult<bool> deleteResult =
-                new SharkTankApiClient.OperationResult<bool>();
-            yield return apiClient.DeleteSession(apiSessionId, deleteResult);
-            if (!deleteResult.Succeeded)
-            {
-                Debug.LogWarning("Could not delete the completed judge API session: " + deleteResult.Error, this);
-            }
-            else
-            {
-                apiSessionId = null;
             }
 
             if (finishUI != null)
@@ -1778,44 +1973,86 @@ namespace SharkTank.Simulator
                 yield break;
             }
 
+            SharkTankApiClient.OperationResult<bool> deleteResult =
+                new SharkTankApiClient.OperationResult<bool>();
+            yield return apiClient.DeleteSession(apiSessionId, deleteResult);
+            if (!deleteResult.Succeeded)
+            {
+                Debug.LogWarning("Could not delete the completed judge API session: " + deleteResult.Error, this);
+            }
+            else
+            {
+                apiSessionId = null;
+            }
+
             currentStage = TestStage.Complete;
             responseCoroutine = null;
             Debug.Log("La sesión de agentes terminó.", this);
         }
 
-        private void HandleSummaryTextFinished()
+        private IEnumerator MoveCameraToPlayerForFeedback()
         {
-            summaryTextFinished = true;
+            if (playerFeedbackCameraPositioned)
+            {
+                yield break;
+            }
+
+            float rightOffset = judgeFeedbackSequence != null
+                ? judgeFeedbackSequence.JudgeFeedbackRightOffset
+                : 0f;
+            yield return userInputScreen.MoveCameraToPose(playerCameraPose, rightOffset);
+            playerFeedbackCameraPositioned = true;
         }
 
-        private void HandleSummaryContinuePressed()
+        private void ShowApiWait(string taskText)
         {
-            summaryContinuePressed = true;
+            BeginApiWait();
+            userInputScreen.ShowStatus(taskText);
         }
 
-        private void ShowQuestionRetry()
+        private void BeginApiWait()
         {
-            currentStage = TestStage.AnswerInput;
-            bgmManager?.PlayPlayerTrack();
-            userInputScreen.Show(
-                "No se pudo enviar la respuesta. Inténtalo de nuevo: " + currentQuestionJudgeName,
-                "Escribe tu respuesta aquí...",
-                currentQuestionText,
-                currentQuestionHint);
+            if (apiWaitActive)
+            {
+                return;
+            }
+
+            pauseButtonAvailableBeforeApiWait =
+                pauseMenuUI != null && pauseMenuUI.IsPauseButtonAvailable;
+            apiWaitActive = true;
+            pauseMenuUI?.SetPauseButtonAvailable(false);
         }
 
-        private void ShowPitchRetry()
+        private void EndApiWait()
         {
+            if (!apiWaitActive)
+            {
+                return;
+            }
+
+            pauseMenuUI?.SetPauseButtonAvailable(pauseButtonAvailableBeforeApiWait);
+            apiWaitActive = false;
+        }
+
+        private void ShowPitchRetry(string taskText = null)
+        {
+            EndApiWait();
             if (!string.IsNullOrEmpty(apiSessionId))
             {
                 StartCoroutine(DiscardApiSession(apiSessionId));
                 apiSessionId = null;
             }
 
+            activeAgentProfiles = null;
+            pendingQuestionAnswers.Clear();
+            currentQuestionJudgeIndex = -1;
+            playerFeedbackCameraPositioned = false;
+            Array.Clear(apiJudgesDecided, 0, apiJudgesDecided.Length);
+            Array.Clear(questionRoundsCompletedByJudge, 0, questionRoundsCompletedByJudge.Length);
             currentStage = TestStage.PitchInput;
             bgmManager?.PlayPlayerTrack();
             userInputScreen.Show(
-                "No se pudo procesar el pitch. Inténtalo de nuevo.",
+                taskText ?? "No se pudo procesar el pitch. Inténtalo de nuevo.",
                 "Escribe tu pitch aquí...",
                 questionHint: UserInputScreen.PitchHelpHint);
         }
@@ -1834,18 +2071,14 @@ namespace SharkTank.Simulator
         private void FailApiFlow(string error)
         {
             Debug.LogError(error, this);
-            if (!string.IsNullOrEmpty(apiSessionId))
-            {
-                StartCoroutine(DiscardApiSession(apiSessionId));
-                apiSessionId = null;
-            }
-
-            currentStage = TestStage.Idle;
+            ShowPitchRetry(
+                "No se pudo completar la evaluación de los jueces. Vuelve a enviar tu pitch para intentarlo de nuevo.");
             responseCoroutine = null;
         }
 
         private void FailScriptedOfferTest(string error)
         {
+            EndApiWait();
             Debug.LogError(error, this);
             if (!string.IsNullOrEmpty(apiSessionId))
             {
@@ -1901,14 +2134,6 @@ namespace SharkTank.Simulator
             return true;
         }
 
-        private static string BuildSummaryCategoryStats(SharkTankApiClient.SummaryOutput summary)
-        {
-            return "Coherencia: " + summary.coherence.score + "/10\n" +
-                   "Formalidad: " + summary.formality.score + "/10\n" +
-                   "Manejo de los tiburones: " + summary.approach.score + "/10\n" +
-                   "Calidad del pitch: " + summary.pitch_quality.score + "/10";
-        }
-
         private bool ValidateReferences()
         {
             bool isValid = true;
@@ -1960,25 +2185,42 @@ namespace SharkTank.Simulator
                 isValid = false;
             }
 
-            if (agentProfiles == null || agentProfiles.Length != 3)
+            GameManager gm = GameManager.Instance;
+            if (gm == null &&
+                (agentProfiles == null || agentProfiles.Length != GameManager.JudgeCount))
             {
-                Debug.LogWarning("SimulatorController must have exactly three API agent profiles configured.", this);
+                Debug.LogError(
+                    "SimulatorController has neither GameManager customization nor three fallback judge profiles.",
+                    this);
                 isValid = false;
             }
             else
             {
                 HashSet<string> configuredNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (SharkTankApiClient.SharkSetup profile in agentProfiles)
+                for (int judgeIndex = 0; judgeIndex < GameManager.JudgeCount; judgeIndex++)
                 {
-                    if (profile == null ||
-                        string.IsNullOrWhiteSpace(profile.name) ||
-                        profile.modifier1 < 1 ||
-                        profile.modifier1 > 5 ||
-                        profile.modifier2 < 1 ||
-                        profile.modifier2 > 5 ||
-                        !configuredNames.Add(profile.name))
+                    SharkTankApiClient.SharkSetup fallbackProfile =
+                        gm == null ? agentProfiles[judgeIndex] : null;
+                    string judgeName = gm != null
+                        ? gm.GetJudgeName(judgeIndex)
+                        : fallbackProfile != null ? fallbackProfile.name : null;
+                    int modifier1 = gm != null
+                        ? gm.GetJudgeValue(judgeIndex, 0)
+                        : fallbackProfile != null ? fallbackProfile.modifier1 : 0;
+                    int modifier2 = gm != null
+                        ? gm.GetJudgeValue(judgeIndex, 1)
+                        : fallbackProfile != null ? fallbackProfile.modifier2 : 0;
+                    if (string.IsNullOrWhiteSpace(judgeName) ||
+                        modifier1 < GameManager.MinValue ||
+                        modifier1 > GameManager.MaxValue ||
+                        modifier2 < GameManager.MinValue ||
+                        modifier2 > GameManager.MaxValue ||
+                        !configuredNames.Add(judgeName))
                     {
-                        Debug.LogWarning("SimulatorController has an invalid or duplicate API agent profile.", this);
+                        Debug.LogError(
+                            "SimulatorController found invalid or duplicate persisted customization for judge " +
+                            (judgeIndex + 1) + ".",
+                            this);
                         isValid = false;
                         break;
                     }
@@ -1995,9 +2237,9 @@ namespace SharkTank.Simulator
             {
                 public string name;
                 [Range(1, 5)]
-                public int modifier1 = 3;
+                public int modifier1;
                 [Range(1, 5)]
-                public int modifier2 = 3;
+                public int modifier2;
             }
 
             [Serializable]
@@ -2029,6 +2271,10 @@ namespace SharkTank.Simulator
             public sealed class RoundOutput
             {
                 public SharkResponse[] responses = new SharkResponse[0];
+                [NonSerialized]
+                public Dictionary<string, string> statuses;
+                [NonSerialized]
+                public string statusesError;
             }
 
             [Serializable]
@@ -2177,7 +2423,7 @@ namespace SharkTank.Simulator
                 }
 
                 string url = BuildUrl("session/" + Uri.EscapeDataString(sessionId));
-                LogRequest("DELETE", url, null);
+                LogRequest("DELETE", url);
                 using (UnityWebRequest request = UnityWebRequest.Delete(url))
                 {
                     request.timeout = timeoutSeconds;
@@ -2209,7 +2455,7 @@ namespace SharkTank.Simulator
 
                 string url = BuildUrl(path);
                 string requestBody = payload == null ? null : JsonUtility.ToJson(payload);
-                LogRequest(method, url, requestBody);
+                LogRequest(method, url);
                 using (UnityWebRequest request = new UnityWebRequest(url, method))
                 {
                     request.timeout = timeoutSeconds;
@@ -2222,14 +2468,24 @@ namespace SharkTank.Simulator
                     }
 
                     yield return request.SendWebRequest();
-                    LogResponse(method, url, request);
+                    string responseBody = request.downloadHandler == null
+                        ? string.Empty
+                        : request.downloadHandler.text;
+                    if (typeof(T) == typeof(RoundOutput))
+                    {
+                        LogRoundResponse(method, url, request, responseBody);
+                    }
+                    else
+                    {
+                        LogResponse(method, url, request);
+                    }
+
                     if (request.result != UnityWebRequest.Result.Success)
                     {
                         result.SetFailure(FormatRequestError(request));
                         yield break;
                     }
 
-                    string responseBody = request.downloadHandler.text;
                     if (string.IsNullOrWhiteSpace(responseBody))
                     {
                         result.SetFailure("The API returned an empty response body.");
@@ -2253,20 +2509,291 @@ namespace SharkTank.Simulator
                         yield break;
                     }
 
+                    RoundOutput roundOutput = response as RoundOutput;
+                    if (roundOutput != null)
+                    {
+                        if (!TryParseStatuses(responseBody, out roundOutput.statuses, out string statusesError))
+                        {
+                            roundOutput.statuses = null;
+                            roundOutput.statusesError = statusesError;
+                        }
+                    }
+
                     result.SetSuccess(response);
                 }
             }
 
-            private void LogRequest(string method, string url, string body)
+            private static bool TryParseStatuses(
+                string json,
+                out Dictionary<string, string> statuses,
+                out string error)
+            {
+                // JsonUtility cannot deserialize the API's dynamic-key statuses object.
+                statuses = null;
+                error = null;
+                int objectDepth = 0;
+                int arrayDepth = 0;
+
+                for (int index = 0; index < json.Length; index++)
+                {
+                    char character = json[index];
+                    if (character == '"')
+                    {
+                        int stringIndex = index;
+                        if (!TryReadJsonString(json, ref stringIndex, out string propertyName))
+                        {
+                            error = "A JSON string is malformed.";
+                            return false;
+                        }
+
+                        int valueIndex = stringIndex;
+                        SkipJsonWhitespace(json, ref valueIndex);
+                        if (objectDepth == 1 &&
+                            arrayDepth == 0 &&
+                            string.Equals(propertyName, "statuses", StringComparison.Ordinal) &&
+                            valueIndex < json.Length &&
+                            json[valueIndex] == ':')
+                        {
+                            valueIndex++;
+                            SkipJsonWhitespace(json, ref valueIndex);
+                            if (valueIndex >= json.Length || json[valueIndex] != '{')
+                            {
+                                error = "The statuses field is not a JSON object.";
+                                return false;
+                            }
+
+                            return TryReadStatusObject(json, ref valueIndex, out statuses, out error);
+                        }
+
+                        index = stringIndex - 1;
+                        continue;
+                    }
+
+                    if (character == '{')
+                    {
+                        objectDepth++;
+                    }
+                    else if (character == '}')
+                    {
+                        objectDepth--;
+                    }
+                    else if (character == '[')
+                    {
+                        arrayDepth++;
+                    }
+                    else if (character == ']')
+                    {
+                        arrayDepth--;
+                    }
+                }
+
+                error = "The response did not contain a top-level statuses object.";
+                return false;
+            }
+
+            private static bool TryReadStatusObject(
+                string json,
+                ref int index,
+                out Dictionary<string, string> statuses,
+                out string error)
+            {
+                statuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                error = null;
+                index++;
+
+                while (index < json.Length)
+                {
+                    SkipJsonWhitespace(json, ref index);
+                    if (index < json.Length && json[index] == '}')
+                    {
+                        index++;
+                        if (statuses.Count == 0)
+                        {
+                            error = "The statuses object is empty.";
+                            return false;
+                        }
+
+                        return true;
+                    }
+
+                    if (!TryReadJsonString(json, ref index, out string sharkName))
+                    {
+                        error = "A shark name in the statuses object is malformed.";
+                        return false;
+                    }
+
+                    SkipJsonWhitespace(json, ref index);
+                    if (index >= json.Length || json[index] != ':')
+                    {
+                        error = "A statuses entry is missing its colon.";
+                        return false;
+                    }
+
+                    index++;
+                    SkipJsonWhitespace(json, ref index);
+                    if (!TryReadJsonString(json, ref index, out string status))
+                    {
+                        error = "A status for " + sharkName + " is not a JSON string.";
+                        return false;
+                    }
+
+                    if (statuses.ContainsKey(sharkName))
+                    {
+                        error = "The statuses object contains duplicate shark " + sharkName + ".";
+                        return false;
+                    }
+
+                    statuses.Add(sharkName, status);
+                    SkipJsonWhitespace(json, ref index);
+                    if (index >= json.Length)
+                    {
+                        error = "The statuses object is incomplete.";
+                        return false;
+                    }
+
+                    if (json[index] == ',')
+                    {
+                        index++;
+                        continue;
+                    }
+
+                    if (json[index] == '}')
+                    {
+                        continue;
+                    }
+
+                    error = "The statuses object contains invalid JSON.";
+                    return false;
+                }
+
+                error = "The statuses object is incomplete.";
+                return false;
+            }
+
+            private static bool TryReadJsonString(string json, ref int index, out string value)
+            {
+                value = null;
+                if (index >= json.Length || json[index] != '"')
+                {
+                    return false;
+                }
+
+                StringBuilder builder = new StringBuilder();
+                index++;
+                while (index < json.Length)
+                {
+                    char character = json[index++];
+                    if (character == '"')
+                    {
+                        value = builder.ToString();
+                        return true;
+                    }
+
+                    if (character < 0x20)
+                    {
+                        return false;
+                    }
+
+                    if (character != '\\')
+                    {
+                        builder.Append(character);
+                        continue;
+                    }
+
+                    if (index >= json.Length)
+                    {
+                        return false;
+                    }
+
+                    char escaped = json[index++];
+                    switch (escaped)
+                    {
+                        case '"':
+                        case '\\':
+                        case '/':
+                            builder.Append(escaped);
+                            break;
+                        case 'b':
+                            builder.Append('\b');
+                            break;
+                        case 'f':
+                            builder.Append('\f');
+                            break;
+                        case 'n':
+                            builder.Append('\n');
+                            break;
+                        case 'r':
+                            builder.Append('\r');
+                            break;
+                        case 't':
+                            builder.Append('\t');
+                            break;
+                        case 'u':
+                            if (index + 4 > json.Length)
+                            {
+                                return false;
+                            }
+
+                            int unicodeValue = 0;
+                            for (int digitIndex = 0; digitIndex < 4; digitIndex++)
+                            {
+                                int digit = GetHexValue(json[index + digitIndex]);
+                                if (digit < 0)
+                                {
+                                    return false;
+                                }
+
+                                unicodeValue = (unicodeValue << 4) | digit;
+                            }
+
+                            builder.Append((char)unicodeValue);
+                            index += 4;
+                            break;
+                        default:
+                            return false;
+                    }
+                }
+
+                return false;
+            }
+
+            private static int GetHexValue(char character)
+            {
+                if (character >= '0' && character <= '9')
+                {
+                    return character - '0';
+                }
+
+                if (character >= 'a' && character <= 'f')
+                {
+                    return character - 'a' + 10;
+                }
+
+                if (character >= 'A' && character <= 'F')
+                {
+                    return character - 'A' + 10;
+                }
+
+                return -1;
+            }
+
+            private static void SkipJsonWhitespace(string json, ref int index)
+            {
+                while (index < json.Length &&
+                       (json[index] == ' ' || json[index] == '\t' || json[index] == '\r' || json[index] == '\n'))
+                {
+                    index++;
+                }
+            }
+
+            private void LogRequest(string method, string url)
             {
                 if (!logTraffic)
                 {
                     return;
                 }
 
-                Debug.Log(
-                    "[SharkTank API] Request " + method + " " + url +
-                    (body == null ? "\nBody: <none>" : "\nBody: " + body));
+                Debug.Log("[SharkTank API] Request " + method + " " + url);
             }
 
             private void LogResponse(string method, string url, UnityWebRequest request)
@@ -2276,13 +2803,26 @@ namespace SharkTank.Simulator
                     return;
                 }
 
-                string responseBody = request.downloadHandler == null
-                    ? string.Empty
-                    : request.downloadHandler.text;
                 Debug.Log(
                     "[SharkTank API] Response " + method + " " + url +
-                    " (HTTP " + request.responseCode + ", " + request.result + ")" +
-                    (string.IsNullOrWhiteSpace(responseBody) ? "\nBody: <empty>" : "\nBody: " + responseBody));
+                    " (HTTP " + request.responseCode + ", " + request.result + ")");
+            }
+
+            private void LogRoundResponse(
+                string method,
+                string url,
+                UnityWebRequest request,
+                string responseBody)
+            {
+                if (!logTraffic)
+                {
+                    return;
+                }
+
+                Debug.Log(
+                    "[SharkTank API] Raw round response " + method + " " + url +
+                    " (HTTP " + request.responseCode + ", " + request.result + "):\n" +
+                    responseBody);
             }
 
             private string BuildUrl(string path)

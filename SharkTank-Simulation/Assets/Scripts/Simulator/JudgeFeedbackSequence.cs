@@ -139,6 +139,11 @@ namespace SharkTank.UI
         public JudgeSpeechUI SpeechUI => speechUI;
 
         /// <summary>
+        /// Gets the horizontal camera offset used to frame a judge beside the dialogue UI.
+        /// </summary>
+        public float JudgeFeedbackRightOffset => judgeFeedbackRightOffset;
+
+        /// <summary>
         /// Gets whether every judge has made an offer or is out.
         /// </summary>
         public bool AreAllJudgesDecided
@@ -155,6 +160,20 @@ namespace SharkTank.UI
 
                 return true;
             }
+        }
+
+        /// <summary>
+        /// Gets whether a judge's offer or exit has been fully presented to the player.
+        /// </summary>
+        public bool HasJudgeAlreadyPresentedDecision(int judgeIndex)
+        {
+            if (judgeIndex < 0 || judgeIndex >= JudgeCount)
+            {
+                Debug.LogWarning("JudgeFeedbackSequence received an invalid judge index: " + judgeIndex + ".", this);
+                return false;
+            }
+
+            return IsJudgeDecided(judgeIndex);
         }
 
         private void Awake()

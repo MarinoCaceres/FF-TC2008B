@@ -108,6 +108,8 @@ namespace SharkTank.UI
                 yield break;
             }
 
+            gameObject.SetActive(true);
+            rootGroup.gameObject.SetActive(true);
             StartCameraOrbit();
 
             if (statsText != null)
@@ -115,7 +117,6 @@ namespace SharkTank.UI
                 statsText.text = stats ?? string.Empty;
             }
 
-            rootGroup.gameObject.SetActive(true);
             rootGroup.interactable = true;
             rootGroup.blocksRaycasts = true;
             if (endButton != null)

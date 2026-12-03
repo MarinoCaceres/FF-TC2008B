@@ -92,8 +92,11 @@ namespace SharkTank.UI
         private Quaternion previousCameraRotation;
         private int questionJudgeCameraIndex = -1;
         private string currentHelpHint;
+        private string inputTextBeforePause;
+        private int inputCaretPositionBeforePause;
         private bool hasHelpContent;
         private bool hasPreviousCameraPose;
+        private bool hasInputStateBeforePause;
         private bool warnedAboutMissingJudgePoses;
         private bool canInteract = true;
         private Graphic enterButtonGraphic;
@@ -215,8 +218,27 @@ namespace SharkTank.UI
         /// <param name="questionHint">The hint associated with the current pitch or question.</param>
         public void Show(string taskText, string placeholderText, string questionText = null, string questionHint = null)
         {
+            ShowInternal(taskText, placeholderText, questionText, questionHint, true);
+        }
+
+        /// <summary>
+        /// Shows only the task panel while a response is being processed.
+        /// </summary>
+        /// <param name="taskText">The status shown in the task panel.</param>
+        public void ShowStatus(string taskText)
+        {
+            ShowInternal(taskText, null, null, null, false);
+        }
+
+        private void ShowInternal(
+            string taskText,
+            string placeholderText,
+            string questionText,
+            string questionHint,
+            bool showResponseControls)
+        {
             CloseHelpPopup();
-            bool hasQuestion = !string.IsNullOrWhiteSpace(questionText);
+            bool hasQuestion = showResponseControls && !string.IsNullOrWhiteSpace(questionText);
             hasHelpContent = hasQuestion || !string.IsNullOrWhiteSpace(questionHint);
             currentHelpHint = questionHint;
 
@@ -234,7 +256,7 @@ namespace SharkTank.UI
             if (questionTextLabel != null)
             {
                 questionTextLabel.text = questionText ?? string.Empty;
-                questionTextLabel.gameObject.SetActive(!string.IsNullOrWhiteSpace(questionText));
+                questionTextLabel.gameObject.SetActive(showResponseControls && !string.IsNullOrWhiteSpace(questionText));
             }
 
             if (placeholderLabel != null)
@@ -242,24 +264,25 @@ namespace SharkTank.UI
                 placeholderLabel.text = placeholderText ?? string.Empty;
             }
 
-            if (inputField != null)
+            if (inputField != null && showResponseControls)
             {
                 inputField.SetTextWithoutNotify(string.Empty);
             }
 
-            canInteract = true;
+            canInteract = showResponseControls;
             UpdateHelpButton();
 
             if (rootGroup != null)
             {
                 rootGroup.gameObject.SetActive(true);
                 rootGroup.alpha = 0f;
-                rootGroup.interactable = true;
+                rootGroup.interactable = showResponseControls;
                 rootGroup.blocksRaycasts = true;
             }
 
             if (bottomPanel != null)
             {
+                bottomPanel.gameObject.SetActive(showResponseControls);
                 bottomPanel.anchoredPosition = bottomPanelVisiblePosition + Vector2.down * PanelSlideDistance;
             }
 
@@ -267,9 +290,12 @@ namespace SharkTank.UI
 
             if (inputField != null)
             {
-                inputField.interactable = true;
-                inputField.Select();
-                inputField.ActivateInputField();
+                inputField.interactable = showResponseControls;
+                if (showResponseControls)
+                {
+                    inputField.Select();
+                    inputField.ActivateInputField();
+                }
             }
 
             MoveCameraToInputPose();
@@ -472,7 +498,7 @@ namespace SharkTank.UI
                 return;
             }
 
-            helpButton.gameObject.SetActive(true);
+            helpButton.gameObject.SetActive(canInteract);
             helpButton.interactable = canInteract && hasHelpContent;
         }
 
@@ -618,6 +644,47 @@ namespace SharkTank.UI
 
             UpdateEnterButton();
             UpdateHelpButton();
+        }
+
+        /// <summary>
+        /// Saves the current response text and caret before the pause menu takes focus.
+        /// </summary>
+        public void PreserveInputForPause()
+        {
+            hasInputStateBeforePause = inputField != null;
+            if (!hasInputStateBeforePause)
+            {
+                return;
+            }
+
+            inputTextBeforePause = inputField.text;
+            inputCaretPositionBeforePause = inputField.caretPosition;
+        }
+
+        /// <summary>
+        /// Restores the response text and input focus after the pause menu closes.
+        /// </summary>
+        public void RestoreInputAfterPause()
+        {
+            if (!hasInputStateBeforePause || inputField == null)
+            {
+                return;
+            }
+
+            inputField.SetTextWithoutNotify(inputTextBeforePause);
+            if (canInteract)
+            {
+                inputField.Select();
+                inputField.ActivateInputField();
+            }
+
+            inputField.caretPosition = Mathf.Clamp(
+                inputCaretPositionBeforePause,
+                0,
+                inputField.text.Length);
+            UpdateEnterButton();
+            hasInputStateBeforePause = false;
+            inputTextBeforePause = null;
         }
 
         [ContextMenu("Test: Show Pitch")]

@@ -8,6 +8,7 @@ namespace SharkTank.UI
     /// <summary>
     /// Controls the simulator pause menu and restores global pause state on exit.
     /// </summary>
+    [DefaultExecutionOrder(-10000)]
     public sealed class PauseMenuUI : MonoBehaviour
     {
         [Header("Pause Menu")]
@@ -17,6 +18,8 @@ namespace SharkTank.UI
         [SerializeField] private Button restartButton;
         [SerializeField] private Button quitButton;
         [SerializeField] private BGMManager bgmManager;
+        [SerializeField] private SFXManager sfxManager;
+        [SerializeField] private UserInputScreen userInputScreen;
 
         private float previousTimeScale = 1f;
         private bool hasSavedPauseState;
@@ -26,6 +29,8 @@ namespace SharkTank.UI
 
         public event Action OnRestartRequested;
         public event Action OnQuitRequested;
+
+        public bool IsPauseButtonAvailable => pauseButtonAvailable;
 
         private void Awake()
         {
@@ -42,6 +47,21 @@ namespace SharkTank.UI
             if (bgmManager == null)
             {
                 Debug.LogWarning("PauseMenuUI could not find a BGMManager; background music will not be lowered while paused.", this);
+            }
+
+            if (sfxManager == null)
+            {
+                sfxManager = FindAnyObjectByType<SFXManager>();
+            }
+
+            if (sfxManager == null)
+            {
+                Debug.LogWarning("PauseMenuUI could not find an SFXManager; judge voice sounds will not pause with the menu.", this);
+            }
+
+            if (userInputScreen == null)
+            {
+                userInputScreen = FindAnyObjectByType<UserInputScreen>();
             }
 
             SetMenuVisible(false);
@@ -134,6 +154,7 @@ namespace SharkTank.UI
                 return;
             }
 
+            userInputScreen?.PreserveInputForPause();
             previousTimeScale = Time.timeScale;
             hasSavedPauseState = true;
             isPaused = true;
@@ -143,6 +164,7 @@ namespace SharkTank.UI
                 bgmManager.SetPauseMenuOpen(true);
             }
 
+            sfxManager?.SetJudgeSpeechPaused(true);
             SetMenuVisible(true);
             UpdatePauseButtonVisibility();
         }
@@ -157,6 +179,7 @@ namespace SharkTank.UI
             RestorePauseState();
             SetMenuVisible(false);
             UpdatePauseButtonVisibility();
+            userInputScreen?.RestoreInputAfterPause();
         }
 
         public void SetPauseButtonAvailable(bool isAvailable)
@@ -268,6 +291,7 @@ namespace SharkTank.UI
                 bgmManager.SetPauseMenuOpen(false);
             }
 
+            sfxManager?.SetJudgeSpeechPaused(false);
             hasSavedPauseState = false;
             isPaused = false;
         }
