@@ -3,7 +3,7 @@ using UnityEngine;
 namespace SharkTank.Simulator
 {
     /// <summary>
-    /// Plays and pauses the background tracks for player and judge turns.
+    /// Plays the background tracks for player, judge, and finish turns.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class BGMManager : MonoBehaviour
@@ -11,7 +11,8 @@ namespace SharkTank.Simulator
         private enum TrackMode
         {
             Player,
-            Judges
+            Judges,
+            Finish
         }
 
         [Header("Background music")]
@@ -19,23 +20,36 @@ namespace SharkTank.Simulator
         [SerializeField] private AudioClip playerTypingTrack;
         [Tooltip("Looping background track used while the judges are speaking.")]
         [SerializeField] private AudioClip judgeSpeakingTrack;
+        [Tooltip("Looping background track used while the finish screen is displayed.")]
+        [SerializeField] private AudioClip finishTrack;
 
         [Header("Track volumes (0 = mute, 1 = full volume)")]
         [Range(0f, 1f)]
         [SerializeField] private float playerTypingVolume = 1f;
         [Range(0f, 1f)]
         [SerializeField] private float judgeSpeakingVolume = 1f;
+        [Range(0f, 1f)]
+        [SerializeField] private float finishVolume = 1f;
+
+        [Header("Pause menu")]
+        [Tooltip("Multiplier applied to background music while the pause menu is open.")]
+        [Range(0f, 1f)]
+        [SerializeField] private float pauseVolumeMultiplier = 0.65f;
 
         private AudioSource playerTypingSource;
         private AudioSource judgeSpeakingSource;
+        private AudioSource finishSource;
         private TrackMode activeTrackMode;
+        private bool isPauseMenuOpen;
         private bool playerTrackHasStarted;
         private bool judgeTrackHasStarted;
+        private bool finishTrackHasStarted;
 
         private void Awake()
         {
             playerTypingSource = CreateMusicSource(playerTypingTrack);
             judgeSpeakingSource = CreateMusicSource(judgeSpeakingTrack);
+            finishSource = CreateMusicSource(finishTrack);
             ApplyVolumes();
         }
 
@@ -46,15 +60,15 @@ namespace SharkTank.Simulator
 
         private void Start()
         {
-            if (playerTypingTrack == null || judgeSpeakingTrack == null)
+            if (playerTypingTrack == null || judgeSpeakingTrack == null || finishTrack == null)
             {
-                Debug.LogWarning("Assign both background music tracks on BGMManager.", this);
+                Debug.LogWarning("Assign the player, judge, and finish background music tracks on BGMManager.", this);
             }
         }
 
         private void OnEnable()
         {
-            if (playerTrackHasStarted || judgeTrackHasStarted)
+            if (playerTrackHasStarted || judgeTrackHasStarted || finishTrackHasStarted)
             {
                 SetActiveTrack(activeTrackMode);
             }
@@ -64,6 +78,7 @@ namespace SharkTank.Simulator
         {
             PauseMusicSource(playerTypingSource);
             PauseMusicSource(judgeSpeakingSource);
+            PauseMusicSource(finishSource);
         }
 
         /// <summary>
@@ -80,6 +95,34 @@ namespace SharkTank.Simulator
         public void PlayJudgeTrack()
         {
             SetActiveTrack(TrackMode.Judges);
+        }
+
+        /// <summary>
+        /// Plays the finish track until the simulator is restarted or the scene ends.
+        /// </summary>
+        public void PlayFinishTrack()
+        {
+            SetActiveTrack(TrackMode.Finish);
+        }
+
+        /// <summary>
+        /// Stops and rewinds every simulator track so a restarted run begins cleanly.
+        /// </summary>
+        public void ResetMusic()
+        {
+            StopMusicSource(playerTypingSource);
+            StopMusicSource(judgeSpeakingSource);
+            StopMusicSource(finishSource);
+            playerTrackHasStarted = false;
+            judgeTrackHasStarted = false;
+            finishTrackHasStarted = false;
+            activeTrackMode = TrackMode.Player;
+        }
+
+        public void SetPauseMenuOpen(bool isOpen)
+        {
+            isPauseMenuOpen = isOpen;
+            ApplyVolumes();
         }
 
         private AudioSource CreateMusicSource(AudioClip track)
@@ -99,29 +142,42 @@ namespace SharkTank.Simulator
 
         private void ApplyVolumes()
         {
+            float pauseMultiplier = isPauseMenuOpen ? pauseVolumeMultiplier : 1f;
+
             if (playerTypingSource != null)
             {
-                playerTypingSource.volume = playerTypingVolume;
+                playerTypingSource.volume = playerTypingVolume * pauseMultiplier;
             }
 
             if (judgeSpeakingSource != null)
             {
-                judgeSpeakingSource.volume = judgeSpeakingVolume;
+                judgeSpeakingSource.volume = judgeSpeakingVolume * pauseMultiplier;
+            }
+
+            if (finishSource != null)
+            {
+                finishSource.volume = finishVolume * pauseMultiplier;
             }
         }
 
         private void SetActiveTrack(TrackMode mode)
         {
             activeTrackMode = mode;
-            if (mode == TrackMode.Player)
+            PauseMusicSource(playerTypingSource);
+            PauseMusicSource(judgeSpeakingSource);
+            PauseMusicSource(finishSource);
+
+            switch (mode)
             {
-                PauseMusicSource(judgeSpeakingSource);
-                ResumeMusicSource(playerTypingSource, ref playerTrackHasStarted);
-            }
-            else
-            {
-                PauseMusicSource(playerTypingSource);
-                ResumeMusicSource(judgeSpeakingSource, ref judgeTrackHasStarted);
+                case TrackMode.Player:
+                    ResumeMusicSource(playerTypingSource, ref playerTrackHasStarted);
+                    break;
+                case TrackMode.Judges:
+                    ResumeMusicSource(judgeSpeakingSource, ref judgeTrackHasStarted);
+                    break;
+                case TrackMode.Finish:
+                    ResumeMusicSource(finishSource, ref finishTrackHasStarted);
+                    break;
             }
         }
 
@@ -151,6 +207,14 @@ namespace SharkTank.Simulator
             if (source != null && source.isPlaying)
             {
                 source.Pause();
+            }
+        }
+
+        private static void StopMusicSource(AudioSource source)
+        {
+            if (source != null)
+            {
+                source.Stop();
             }
         }
     }

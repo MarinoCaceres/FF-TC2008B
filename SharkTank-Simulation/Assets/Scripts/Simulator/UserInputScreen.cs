@@ -776,7 +776,7 @@ namespace SharkTank.UI
 
             while (elapsed < cameraTransitionDuration)
             {
-                elapsed += Time.unscaledDeltaTime;
+                elapsed += Time.deltaTime;
                 float progress = Mathf.Clamp01(elapsed / cameraTransitionDuration);
                 float easedProgress = Mathf.SmoothStep(0f, 1f, progress);
                 cameraTransform.SetPositionAndRotation(
@@ -834,11 +834,11 @@ namespace SharkTank.UI
 
             while (elapsed < duration)
             {
-                elapsed += Time.unscaledDeltaTime;
+                elapsed += Time.deltaTime;
 
                 if (cameraPanDuration > 0f && cameraPanAngle > 0f)
                 {
-                    sweepElapsed += Time.unscaledDeltaTime;
+                    sweepElapsed += Time.deltaTime;
                     float progress = Mathf.Clamp01(sweepElapsed / cameraPanDuration);
                     float easedProgress = Mathf.SmoothStep(0f, 1f, progress);
                     float startAngle = movingRight ? cameraPanAngle : -cameraPanAngle;
@@ -864,7 +864,7 @@ namespace SharkTank.UI
 
             while (elapsed < judgeViewDuration)
             {
-                elapsed += Time.unscaledDeltaTime;
+                elapsed += Time.deltaTime;
                 float phase = elapsed / Mathf.Max(0.1f, judgeVerticalPanCycleDuration) * Mathf.PI * 2f;
                 float tilt = Mathf.Sin(phase) * judgeVerticalPanAngle;
                 Quaternion rotation = judgePose.rotation * Quaternion.Euler(tilt, 0f, 0f);
@@ -884,7 +884,7 @@ namespace SharkTank.UI
 
             while (elapsed < duration)
             {
-                elapsed += Time.unscaledDeltaTime;
+                elapsed += Time.deltaTime;
                 float progress = Mathf.Clamp01(elapsed / duration);
                 float easedProgress = Mathf.SmoothStep(0f, 1f, progress);
                 cameraTransform.SetPositionAndRotation(
@@ -1045,7 +1045,7 @@ namespace SharkTank.UI
 
             while (elapsed < TransitionDuration)
             {
-                elapsed += Time.unscaledDeltaTime;
+                elapsed += Time.deltaTime;
                 float progress = Mathf.Clamp01(elapsed / TransitionDuration);
                 float easedProgress = 1f - Mathf.Pow(1f - progress, 2f);
 

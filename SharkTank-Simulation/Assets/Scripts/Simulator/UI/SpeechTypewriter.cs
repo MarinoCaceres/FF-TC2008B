@@ -87,7 +87,7 @@ namespace SharkTank.UI
 
             while (targetText.maxVisibleCharacters < characterCount)
             {
-                elapsed += Time.unscaledDeltaTime;
+                elapsed += Time.deltaTime;
                 targetText.maxVisibleCharacters = Mathf.Min(
                     characterCount,
                     Mathf.FloorToInt(elapsed * charactersPerSecond));

@@ -374,7 +374,7 @@ namespace SharkTank.UI
 
             if (judgesDecisionPause > 0f)
             {
-                yield return new WaitForSecondsRealtime(judgesDecisionPause);
+                yield return new WaitForSeconds(judgesDecisionPause);
             }
 
             List<int> attitudes = new List<int>(JudgeCount);
@@ -392,7 +392,7 @@ namespace SharkTank.UI
 
             if (settledPause > 0f)
             {
-                yield return new WaitForSecondsRealtime(settledPause);
+                yield return new WaitForSeconds(settledPause);
             }
 
             for (int judgeIndex = 0; judgeIndex < JudgeCount; judgeIndex++)
@@ -563,7 +563,7 @@ namespace SharkTank.UI
                 cameraController.CutCameraToPose(judgesTopDownOverviewPoint);
                 if (topDownOverviewPause > 0f)
                 {
-                    yield return new WaitForSecondsRealtime(topDownOverviewPause);
+                    yield return new WaitForSeconds(topDownOverviewPause);
                 }
 
                 if (!skipReturnToUserAfterOverview)
@@ -861,7 +861,7 @@ namespace SharkTank.UI
             {
                 while (elapsed < duration)
                 {
-                    elapsed += Time.unscaledDeltaTime;
+                    elapsed += Time.deltaTime;
                     SetJudgeModelAlpha(fadeState, 1f - Mathf.Clamp01(elapsed / duration));
                     yield return null;
                 }

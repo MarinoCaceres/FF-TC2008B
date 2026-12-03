@@ -259,7 +259,7 @@ namespace SharkTank.UI
 
             while (elapsed < duration)
             {
-                elapsed += Time.unscaledDeltaTime;
+                elapsed += Time.deltaTime;
                 float progress = Mathf.Clamp01(elapsed / duration);
                 rootGroup.alpha = Mathf.Lerp(startAlpha, targetAlpha, Mathf.SmoothStep(0f, 1f, progress));
                 yield return null;
@@ -280,7 +280,7 @@ namespace SharkTank.UI
             {
                 while (elapsed < duration)
                 {
-                    elapsed += Time.unscaledDeltaTime;
+                    elapsed += Time.deltaTime;
                     float progress = Mathf.Clamp01(elapsed / duration);
                     continueGroup.alpha = Mathf.SmoothStep(0f, 1f, progress);
                     yield return null;

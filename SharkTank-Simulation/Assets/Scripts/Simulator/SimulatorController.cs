@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
+using UnityEngine.SceneManagement;
 using SharkTank.UI;
 
 namespace SharkTank.Simulator
@@ -31,6 +32,8 @@ namespace SharkTank.Simulator
         [Header("Scene references")]
         [Tooltip("Existing screen used for player pitch and answer input.")]
         [SerializeField] private UserInputScreen userInputScreen;
+        [Tooltip("Pause menu available during simulator gameplay.")]
+        [SerializeField] private PauseMenuUI pauseMenuUI;
         [Tooltip("Existing judge feedback sequence.")]
         [SerializeField] private JudgeFeedbackSequence judgeFeedbackSequence;
         [Tooltip("Manages the background music for player and judge turns.")]
@@ -95,7 +98,9 @@ namespace SharkTank.Simulator
         private bool offerDecided;
         private bool offerAccepted;
         private bool finishEndPressed;
+        private bool finishRestartPressed;
         private bool summaryContinuePressed;
+        private bool finishFlowTestMode;
         private string apiSessionId;
         private JudgeFeedbackData[] pendingApiFeedback;
         private bool[] apiJudgesDecided;
@@ -113,6 +118,16 @@ namespace SharkTank.Simulator
             if (bgmManager == null)
             {
                 Debug.LogWarning("SimulatorController is missing its BGMManager reference.", this);
+            }
+
+            if (pauseMenuUI == null)
+            {
+                pauseMenuUI = FindAnyObjectByType<PauseMenuUI>();
+            }
+
+            if (pauseMenuUI == null)
+            {
+                Debug.LogWarning("SimulatorController is missing its PauseMenuUI reference.", this);
             }
 
             if (sfxManager == null)
@@ -154,6 +169,14 @@ namespace SharkTank.Simulator
                 userInputScreen.OnSubmitted += HandleResponseSubmitted;
             }
 
+            if (pauseMenuUI != null)
+            {
+                pauseMenuUI.OnRestartRequested -= HandlePauseRestartRequested;
+                pauseMenuUI.OnRestartRequested += HandlePauseRestartRequested;
+                pauseMenuUI.OnQuitRequested -= HandlePauseQuitRequested;
+                pauseMenuUI.OnQuitRequested += HandlePauseQuitRequested;
+            }
+
             if (judgeFeedbackSequence != null)
             {
                 judgeFeedbackSequence.OnFeedbackFinished -= HandleFeedbackFinished;
@@ -182,6 +205,8 @@ namespace SharkTank.Simulator
             {
                 finishUI.OnEndPressed -= HandleFinishEndPressed;
                 finishUI.OnEndPressed += HandleFinishEndPressed;
+                finishUI.OnRestartPressed -= HandleFinishRestartPressed;
+                finishUI.OnRestartPressed += HandleFinishRestartPressed;
             }
         }
 
@@ -190,6 +215,12 @@ namespace SharkTank.Simulator
             if (userInputScreen != null)
             {
                 userInputScreen.OnSubmitted -= HandleResponseSubmitted;
+            }
+
+            if (pauseMenuUI != null)
+            {
+                pauseMenuUI.OnRestartRequested -= HandlePauseRestartRequested;
+                pauseMenuUI.OnQuitRequested -= HandlePauseQuitRequested;
             }
 
             if (judgeFeedbackSequence != null)
@@ -213,6 +244,7 @@ namespace SharkTank.Simulator
             if (finishUI != null)
             {
                 finishUI.OnEndPressed -= HandleFinishEndPressed;
+                finishUI.OnRestartPressed -= HandleFinishRestartPressed;
             }
 
             if (responseCoroutine != null)
@@ -307,6 +339,65 @@ namespace SharkTank.Simulator
             StartCoroutine(RunOfferAndFinishTest());
         }
 
+        [ContextMenu("Test: Restart and End (no judge feedback or API)")]
+        private void TestRestartAndEnd()
+        {
+            if (!Application.isPlaying)
+            {
+                Debug.LogWarning("Start the scene in Play Mode before testing restart and end.", this);
+                return;
+            }
+
+            if (finishUI == null || userInputScreen == null ||
+                (currentStage != TestStage.Idle &&
+                 currentStage != TestStage.PitchInput &&
+                 currentStage != TestStage.Complete) ||
+                !string.IsNullOrEmpty(apiSessionId) ||
+                (judgeFeedbackSequence != null && judgeFeedbackSequence.IsPlaying))
+            {
+                Debug.LogWarning(
+                    "Restart and End testing requires an idle simulator with Finish UI assigned and no active API session or judge feedback.",
+                    this);
+                return;
+            }
+
+            finishFlowTestMode = true;
+            StartCoroutine(RunRestartAndEndTest());
+        }
+
+        private IEnumerator RunRestartAndEndTest()
+        {
+            if (currentStage == TestStage.PitchInput)
+            {
+                yield return userInputScreen.HideAndWait(false);
+            }
+
+            currentStage = TestStage.Complete;
+            yield return ShowRestartAndEndTestFinish();
+        }
+
+        private IEnumerator ShowRestartAndEndTestFinish()
+        {
+            finishEndPressed = false;
+            finishRestartPressed = false;
+            bgmManager?.PlayFinishTrack();
+            yield return ShowFinishStats(
+                "Prueba de reinicio y salida.\n\nUsa REINICIAR para repetir esta prueba con el recorrido de cámara, o FIN para volver al menú.");
+            yield return new WaitUntil(() => finishEndPressed || finishRestartPressed);
+            bool restart = finishRestartPressed;
+            yield return finishUI.Hide();
+
+            if (restart)
+            {
+                ResetSessionProgress();
+                BeginSimulatorFlow();
+                yield break;
+            }
+
+            finishFlowTestMode = false;
+            yield return ReturnToMenu();
+        }
+
         private IEnumerator RunOfferAndFinishTest()
         {
             if (offerUI == null || finishUI == null)
@@ -338,11 +429,27 @@ namespace SharkTank.Simulator
             }
 
             finishEndPressed = false;
-            yield return finishUI.ShowStats(
+            finishRestartPressed = false;
+            bgmManager?.PlayFinishTrack();
+            yield return ShowFinishStats(
                 "Coherencia: 8/10\nFormalidad: 7/10\nManejo de los tiburones: 9/10\nCalidad del pitch: 8/10\n\n" + dealResult);
-            yield return new WaitUntil(() => finishEndPressed);
+            yield return new WaitUntil(() => finishEndPressed || finishRestartPressed);
+            bool restart = finishRestartPressed;
             yield return finishUI.Hide();
+            if (restart)
+            {
+                yield return RestartAfterFinish();
+                yield break;
+            }
+
+            yield return ReturnToMenu();
             Debug.Log("Prueba de pantallas terminada.", this);
+        }
+
+        private IEnumerator ShowFinishStats(string stats)
+        {
+            pauseMenuUI?.SetPauseButtonAvailable(false);
+            yield return finishUI.ShowStats(stats);
         }
 
         private bool CanChangeAgentMode()
@@ -374,6 +481,7 @@ namespace SharkTank.Simulator
                 return;
             }
 
+            pauseMenuUI?.SetPauseButtonAvailable(false);
             PositionPlatformAtIntroStart();
             userInputScreen.CutCameraToPose(topDownCameraPose);
             currentStage = TestStage.Intro;
@@ -388,7 +496,7 @@ namespace SharkTank.Simulator
             float elapsed = 0f;
             while (elapsed < platformRiseDuration)
             {
-                elapsed += Time.unscaledDeltaTime;
+                elapsed += Time.deltaTime;
                 float progress = Mathf.Clamp01(elapsed / platformRiseDuration);
                 playerPlatform.position = Vector3.Lerp(
                     startPosition,
@@ -402,6 +510,14 @@ namespace SharkTank.Simulator
 
             yield return userInputScreen.MoveCameraToPose(playerCameraPose);
 
+            if (finishFlowTestMode)
+            {
+                currentStage = TestStage.Complete;
+                introCoroutine = null;
+                yield return ShowRestartAndEndTestFinish();
+                yield break;
+            }
+
             bgmManager.PlayPlayerTrack();
             currentStage = TestStage.PitchInput;
             Debug.Log("Simulator started. Enter a pitch to begin.", this);
@@ -409,6 +525,7 @@ namespace SharkTank.Simulator
                 "Presenta tu pitch ante los jueces.",
                 "Escribe tu pitch aquí...",
                 questionHint: UserInputScreen.PitchHelpHint);
+            pauseMenuUI?.SetPauseButtonAvailable(true);
             introCoroutine = null;
         }
 
@@ -1388,6 +1505,159 @@ namespace SharkTank.Simulator
             finishEndPressed = true;
         }
 
+        private void HandleFinishRestartPressed()
+        {
+            bgmManager?.ResetMusic();
+            finishRestartPressed = true;
+        }
+
+        private void HandlePauseRestartRequested()
+        {
+            StopActiveSimulatorCoroutines();
+            StartCoroutine(RestartSimulatorFromPause());
+        }
+
+        private void HandlePauseQuitRequested()
+        {
+            StopActiveSimulatorCoroutines();
+            StartCoroutine(ReturnToMenu());
+        }
+
+        private void StopActiveSimulatorCoroutines()
+        {
+            if (responseCoroutine != null)
+            {
+                StopCoroutine(responseCoroutine);
+                responseCoroutine = null;
+            }
+
+            if (introCoroutine != null)
+            {
+                StopCoroutine(introCoroutine);
+                introCoroutine = null;
+                sfxManager?.StopPlatformRiseSound();
+            }
+        }
+
+        private IEnumerator RestartSimulatorFromPause()
+        {
+            if (!string.IsNullOrEmpty(apiSessionId))
+            {
+                SharkTankApiClient.OperationResult<bool> deleteResult =
+                    new SharkTankApiClient.OperationResult<bool>();
+                yield return apiClient.DeleteSession(apiSessionId, deleteResult);
+                if (!deleteResult.Succeeded)
+                {
+                    Debug.LogError(
+                        "Could not delete the judge API session before restarting: " + deleteResult.Error,
+                        this);
+                    pauseMenuUI?.CancelPendingTransition();
+                    yield break;
+                }
+
+                apiSessionId = null;
+            }
+
+            int sceneBuildIndex = SceneManager.GetActiveScene().buildIndex;
+            if (sceneBuildIndex < 0)
+            {
+                Debug.LogError("Could not restart because the active simulator scene is not in Build Settings.", this);
+                pauseMenuUI?.CancelPendingTransition();
+                yield break;
+            }
+
+            bgmManager?.ResetMusic();
+            pauseMenuUI?.CompleteSceneTransition();
+            SceneManager.LoadScene(sceneBuildIndex);
+        }
+
+        private IEnumerator RestartAfterFinish()
+        {
+            while (!string.IsNullOrEmpty(apiSessionId))
+            {
+                SharkTankApiClient.OperationResult<bool> deleteResult =
+                    new SharkTankApiClient.OperationResult<bool>();
+                yield return apiClient.DeleteSession(apiSessionId, deleteResult);
+                if (deleteResult.Succeeded)
+                {
+                    apiSessionId = null;
+                    break;
+                }
+
+                Debug.LogError(
+                    "Could not delete the previous judge API session before restarting: " + deleteResult.Error,
+                    this);
+                if (finishUI == null)
+                {
+                    yield break;
+                }
+
+                finishEndPressed = false;
+                finishRestartPressed = false;
+                bgmManager?.PlayFinishTrack();
+                yield return ShowFinishStats(
+                    "No se pudo cerrar la sesión anterior. Intenta REINICIAR de nuevo o usa FIN para volver al menú.");
+                yield return new WaitUntil(() => finishEndPressed || finishRestartPressed);
+                bool restartAgain = finishRestartPressed;
+                yield return finishUI.Hide();
+                if (!restartAgain)
+                {
+                    yield return ReturnToMenu();
+                    yield break;
+                }
+            }
+
+            ResetSessionProgress();
+            BeginSimulatorFlow();
+        }
+
+        private void ResetSessionProgress()
+        {
+            currentStage = TestStage.Complete;
+            questionReturnStage = TestStage.Idle;
+            currentQuestionJudgeName = null;
+            currentQuestionText = null;
+            currentQuestionHint = null;
+            decisionRoundIndex = 0;
+            questionRoundsCompleted = 0;
+            scriptedAgentInitialResponse = null;
+            scriptedQuestionAnswers.Clear();
+            summaryTextFinished = false;
+            summaryContinuePressed = false;
+            collectedOffers.Clear();
+            acceptedJudge = null;
+            acceptedOfferText = null;
+            offerDecided = false;
+            offerAccepted = false;
+            finishEndPressed = false;
+            finishRestartPressed = false;
+            pendingApiFeedback = null;
+            Array.Clear(apiJudgesDecided, 0, apiJudgesDecided.Length);
+        }
+
+        private IEnumerator ReturnToMenu()
+        {
+            if (!string.IsNullOrEmpty(apiSessionId))
+            {
+                SharkTankApiClient.OperationResult<bool> deleteResult =
+                    new SharkTankApiClient.OperationResult<bool>();
+                yield return apiClient.DeleteSession(apiSessionId, deleteResult);
+                if (!deleteResult.Succeeded)
+                {
+                    Debug.LogError(
+                        "Could not delete the judge API session before returning to the menu: " + deleteResult.Error,
+                        this);
+                }
+                else
+                {
+                    apiSessionId = null;
+                }
+            }
+
+            pauseMenuUI?.CompleteSceneTransition();
+            SceneManager.LoadScene("Menu");
+        }
+
         private string BuildFinishStats(
             SharkTankApiClient.OperationResult<SharkTankApiClient.SummaryOutput> summary)
         {
@@ -1483,16 +1753,31 @@ namespace SharkTank.Simulator
             {
                 Debug.LogWarning("Could not delete the completed judge API session: " + deleteResult.Error, this);
             }
+            else
+            {
+                apiSessionId = null;
+            }
 
             if (finishUI != null)
             {
                 finishEndPressed = false;
-                yield return finishUI.ShowStats(BuildFinishStats(result));
-                yield return new WaitUntil(() => finishEndPressed);
+                finishRestartPressed = false;
+                bgmManager?.PlayFinishTrack();
+                yield return ShowFinishStats(BuildFinishStats(result));
+                yield return new WaitUntil(() => finishEndPressed || finishRestartPressed);
+                bool restart = finishRestartPressed;
                 yield return finishUI.Hide();
+                responseCoroutine = null;
+                if (restart)
+                {
+                    yield return RestartAfterFinish();
+                    yield break;
+                }
+
+                yield return ReturnToMenu();
+                yield break;
             }
 
-            apiSessionId = null;
             currentStage = TestStage.Complete;
             responseCoroutine = null;
             Debug.Log("La sesión de agentes terminó.", this);

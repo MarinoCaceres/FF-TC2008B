@@ -80,7 +80,7 @@ namespace SharkTank.UI
                     yield break;
                 }
 
-                elapsed += Time.unscaledDeltaTime;
+                elapsed += Time.deltaTime;
                 float progress = Mathf.Clamp01(elapsed / moveDuration);
                 float easedProgress = easeOutCurve != null && easeOutCurve.length > 0
                     ? Mathf.Clamp01(easeOutCurve.Evaluate(progress))
